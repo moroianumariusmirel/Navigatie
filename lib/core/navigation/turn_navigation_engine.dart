@@ -238,13 +238,13 @@ class TurnNavigationEngine {
       // Enforce minimum gap between turns (40m) to group compound corners
       if (currentDistM - lastManeuverDist < 40.0) continue;
 
-      final b1 = _calculateBearing(pPrev, pCurr);
-      final b2 = _calculateBearing(pCurr, pNext);
-      final delta = _normalizeAngleDelta(b2 - b1);
+      final b1 = calculateBearing(pPrev, pCurr);
+      final b2 = calculateBearing(pCurr, pNext);
+      final delta = normalizeAngleDelta(b2 - b1);
 
       final absDelta = delta.abs();
       if (absDelta >= 22.0) {
-        final (type, title) = _classifyTurn(delta);
+        final (type, title) = classifyTurn(delta);
 
         maneuvers.add(ManeuverInstruction(
           distanceToManeuverMeters: (currentDistM).round(),
@@ -276,7 +276,7 @@ class TurnNavigationEngine {
     return maneuvers;
   }
 
-  static double _calculateBearing(LatLng p1, LatLng p2) {
+  static double calculateBearing(LatLng p1, LatLng p2) {
     final lat1 = p1.latitudeInRad;
     final lat2 = p2.latitudeInRad;
     final dLon = (p2.longitude - p1.longitude) * (math.pi / 180.0);
@@ -289,7 +289,7 @@ class TurnNavigationEngine {
     return (bRad * (180.0 / math.pi) + 360.0) % 360.0;
   }
 
-  static double _normalizeAngleDelta(double delta) {
+  static double normalizeAngleDelta(double delta) {
     while (delta > 180.0) {
       delta -= 360.0;
     }
@@ -299,7 +299,7 @@ class TurnNavigationEngine {
     return delta;
   }
 
-  static (ManeuverType, String) _classifyTurn(double delta) {
+  static (ManeuverType, String) classifyTurn(double delta) {
     if (delta > 115.0) {
       return (ManeuverType.hairpinRight, 'Sharp Right');
     } else if (delta > 45.0) {

@@ -15,6 +15,8 @@ import 'package:geolocator/geolocator.dart' hide ActivityType;
 import '../models/maneuver_instruction.dart';
 import '../navigation/turn_navigation_engine.dart';
 import '../navigation/audio_navigation_service.dart';
+import '../models/recorded_track_point.dart';
+import '../routing/gpx_parser.dart';
 
 enum NavigationState {
   stopped,
@@ -23,6 +25,7 @@ enum NavigationState {
 }
 
 enum BentoTileType {
+  trackRecording,
   heartRate,
   speed,
   grade,
@@ -34,6 +37,7 @@ enum BentoTileType {
 
 extension BentoTileTypeExt on BentoTileType {
   String get title => switch (this) {
+    BentoTileType.trackRecording => 'Record Track',
     BentoTileType.heartRate => 'Heart Rate',
     BentoTileType.speed => 'Speed',
     BentoTileType.grade => 'Grade',
@@ -44,6 +48,7 @@ extension BentoTileTypeExt on BentoTileType {
   };
 
   String get description => switch (this) {
+    BentoTileType.trackRecording => 'Live GPS route & track recorder',
     BentoTileType.heartRate => 'Live pulse BPM & threshold zones',
     BentoTileType.speed => 'Real-time GPS velocity & elevation',
     BentoTileType.grade => 'Incline %, VAM ascent rate & apex',
@@ -53,7 +58,7 @@ extension BentoTileTypeExt on BentoTileType {
     BentoTileType.routeProfile => 'Elevation contour slicer & ascent profile',
   };
 
-  bool get isFullWidth => this == BentoTileType.routeProfile;
+  bool get isFullWidth => this == BentoTileType.routeProfile || this == BentoTileType.trackRecording;
 }
 
 class SessionSummary {
@@ -69,18 +74,7 @@ class SessionSummary {
     required this.completedAt,
   });
 
-  String get formattedDuration {
-    final h = totalDuration.inHours;
-    final m = totalDuration.inMinutes % 60;
-    final s = totalDuration.inSeconds % 60;
-    if (h > 0) {
-      return '${h}h ${m.toString().padLeft(2, '0')}m';
-    } else if (m > 0) {
-      return '${m}m ${s.toString().padLeft(2, '0')}s';
-    } else {
-      return '${s}s';
-    }
-  }
+  String get formattedDuration => TelemetryService.formatDuration(totalDuration);
 }
 
 class SlopeZoneDistribution {
@@ -119,6 +113,25 @@ class SlopeZoneDistribution {
 }
 
 class TelemetryService extends ChangeNotifier {
+  static String formatDuration(Duration d, {bool clockFormat = false}) {
+    final h = d.inHours;
+    final m = d.inMinutes.remainder(60);
+    final s = d.inSeconds.remainder(60);
+    if (clockFormat) {
+      if (h > 0) {
+        return '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+      }
+      return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+    }
+    if (h > 0) {
+      return '${h}h ${m.toString().padLeft(2, '0')}m';
+    } else if (m > 0) {
+      return '${m}m ${s.toString().padLeft(2, '0')}s';
+    } else {
+      return '${s}s';
+    }
+  }
+
   TelemetryData _currentData = const TelemetryData();
   RouteModel? _activeRoute;
   ActivityType _activityType = ActivityType.cycling;
@@ -126,7 +139,14 @@ class TelemetryService extends ChangeNotifier {
   StreamSubscription<Position>? _gpsSubscription;
   LatLng? _lastKnownGpsPosition;
   bool _isGpsActive = false;
-  bool _isRecording = true;
+  bool _isRecording = false;
+  bool _isRecordingPaused = false;
+  Duration _recordingDuration = Duration.zero;
+  double _recordedDistanceMeters = 0.0;
+  double _recordedElevationGainM = 0.0;
+  Timer? _recordingTimer;
+  final List<RecordedTrackPoint> _recordedTrackPoints = [];
+  final List<LatLng> _recordedBreadcrumbs = [];
   NavigationState _navigationState = NavigationState.stopped;
   double _simStep = 0;
   final TurnNavigationEngine _turnEngine = TurnNavigationEngine();
@@ -137,7 +157,9 @@ class TelemetryService extends ChangeNotifier {
   Duration _sessionActiveDuration = Duration.zero;
   double _sessionClimbedM = 0.0;
   double _lastTrackedElevation = 0.0;
-  final List<LatLng> _recordedBreadcrumbs = [];
+  double _sessionMaxSpeedKmH = 0.0;
+  double _sessionSpeedSumKmH = 0.0;
+  int _sessionSpeedSamples = 0;
 
   SessionSummary? get lastSessionSummary => _lastSessionSummary;
   void setLastSessionSummaryForTesting(SessionSummary summary) {
@@ -146,6 +168,7 @@ class TelemetryService extends ChangeNotifier {
   }
 
   static const List<BentoTileType> defaultBentoTileOrder = [
+    BentoTileType.trackRecording,
     BentoTileType.heartRate,
     BentoTileType.speed,
     BentoTileType.grade,
@@ -293,6 +316,15 @@ class TelemetryService extends ChangeNotifier {
   RouteModel? get activeRoute => _activeRoute;
   ActivityType get activityType => _activityType;
   bool get isRecording => _isRecording;
+  bool get isRecordingPaused => _isRecordingPaused;
+  Duration get recordingDuration => _recordingDuration;
+  double get recordedDistanceKm => _recordedDistanceMeters / 1000.0;
+  double get recordedElevationGainM => _recordedElevationGainM;
+  double get recordedAvgSpeedKmH {
+    if (_recordingDuration.inSeconds <= 0) return 0.0;
+    return (_recordedDistanceMeters / 1000.0) / (_recordingDuration.inSeconds / 3600.0);
+  }
+  List<RecordedTrackPoint> get recordedTrackPoints => List.unmodifiable(_recordedTrackPoints);
   List<LatLng> get recordedBreadcrumbs => List.unmodifiable(_recordedBreadcrumbs);
   List<RouteModel> get savedOfflineRoutes => List.unmodifiable(_savedOfflineRoutes);
   AppPermissionStatus get permissionStatus => _permissionStatus;
@@ -328,13 +360,7 @@ class TelemetryService extends ChangeNotifier {
   }
 
   SlopeZoneDistribution get slopeDistribution {
-    if (_activeRoute == null || _activeRoute!.elevationProfile.isEmpty) {
-      return const SlopeZoneDistribution.empty();
-    }
-    return computeSlopeDistribution(
-      _activeRoute!.elevationProfile,
-      _activeRoute!.totalDistanceKm,
-    );
+    return computeSlopeDistributionForRoute(_activeRoute);
   }
 
   void updatePermissionStatus(AppPermissionStatus status) {
@@ -351,13 +377,14 @@ class TelemetryService extends ChangeNotifier {
   /// Persists current cockpit configuration, audio mode, activity type, and deleted route IDs
   Future<void> savePreferences() async {
     try {
-      final prefs = <String, dynamic>{
-        'bentoTileOrder': _bentoTileOrder.map((t) => t.name).toList(),
-        'audioMode': _turnEngine.audioService.mode.name,
-        'activityType': _activityType.name,
-        'activeRouteId': _activeRoute?.id,
-        'deletedRouteIds': _deletedRouteIds.toList(),
-      };
+      final prefs = Map<String, dynamic>.from(
+        await AppPreferencesService.loadPreferences(),
+      );
+      prefs['bentoTileOrder'] = _bentoTileOrder.map((t) => t.name).toList();
+      prefs['audioMode'] = _turnEngine.audioService.mode.name;
+      prefs['activityType'] = _activityType.name;
+      prefs['activeRouteId'] = _activeRoute?.id;
+      prefs['deletedRouteIds'] = _deletedRouteIds.toList();
       await AppPreferencesService.savePreferences(prefs);
     } catch (e) {
       debugPrint('[TelemetryService] Error saving preferences: $e');
@@ -393,6 +420,9 @@ class TelemetryService extends ChangeNotifier {
           }
         }
         if (restoredTiles.isNotEmpty) {
+          if (!restoredTiles.contains(BentoTileType.trackRecording)) {
+            restoredTiles.insert(0, BentoTileType.trackRecording);
+          }
           _bentoTileOrder = restoredTiles;
         }
       }
@@ -543,9 +573,11 @@ class TelemetryService extends ChangeNotifier {
     _sessionStartTime = DateTime.now();
     _sessionActiveDuration = Duration.zero;
     _sessionClimbedM = 0.0;
+    _sessionMaxSpeedKmH = 0.0;
+    _sessionSpeedSumKmH = 0.0;
+    _sessionSpeedSamples = 0;
     _lastTrackedElevation = _currentData.currentElevationM;
     _navigationState = NavigationState.active;
-    _isRecording = true;
     if (!_isGpsActive || _lastKnownGpsPosition == null) {
       startSimulation();
     } else {
@@ -556,7 +588,6 @@ class TelemetryService extends ChangeNotifier {
 
   void pauseNavigation() {
     _navigationState = NavigationState.paused;
-    _isRecording = false;
     _turnEngine.setEnabled(false);
     _turnEngine.stopAudio();
     if (_sessionStartTime != null) {
@@ -577,7 +608,6 @@ class TelemetryService extends ChangeNotifier {
     }
     _navigationState = NavigationState.active;
     _turnEngine.setEnabled(true);
-    _isRecording = true;
     _sessionStartTime = DateTime.now();
     if (!_isGpsActive || _lastKnownGpsPosition == null) {
       if (_simulationTimer == null || !_simulationTimer!.isActive) {
@@ -591,7 +621,6 @@ class TelemetryService extends ChangeNotifier {
 
   void stopNavigation() {
     _navigationState = NavigationState.stopped;
-    _isRecording = false;
     _turnEngine.setEnabled(false);
     _turnEngine.stopAudio();
     stopSimulation();
@@ -659,14 +688,169 @@ class TelemetryService extends ChangeNotifier {
     }
   }
 
+  /// Starts a live track recording session, logging GPS trackpoints and breadcrumbs
+  void startTrackRecording() {
+    _isRecording = true;
+    _isRecordingPaused = false;
+    _recordingDuration = Duration.zero;
+    _recordedDistanceMeters = 0.0;
+    _recordedElevationGainM = 0.0;
+    _recordedTrackPoints.clear();
+    _recordedBreadcrumbs.clear();
+
+    if (_lastKnownGpsPosition != null) {
+      _recordedBreadcrumbs.add(_lastKnownGpsPosition!);
+      _recordedTrackPoints.add(RecordedTrackPoint(
+        point: _lastKnownGpsPosition!,
+        elevation: _currentData.currentElevationM,
+        speedKmH: _currentData.currentSpeedKmH,
+        timestamp: DateTime.now(),
+      ));
+    }
+
+    _recordingTimer?.cancel();
+    _recordingTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (_isRecording && !_isRecordingPaused) {
+        _recordingDuration += const Duration(seconds: 1);
+        notifyListeners();
+      }
+    });
+
+    notifyListeners();
+  }
+
+  /// Pauses the active track recording
+  void pauseTrackRecording() {
+    if (!_isRecording) return;
+    _isRecordingPaused = true;
+    notifyListeners();
+  }
+
+  /// Resumes the paused track recording
+  void resumeTrackRecording() {
+    if (!_isRecording) return;
+    _isRecordingPaused = false;
+    notifyListeners();
+  }
+
+  /// Discards the current recording session and clears recorded points
+  void discardTrackRecording() {
+    _isRecording = false;
+    _isRecordingPaused = false;
+    _recordingTimer?.cancel();
+    _recordingTimer = null;
+    _recordingDuration = Duration.zero;
+    _recordedDistanceMeters = 0.0;
+    _recordedElevationGainM = 0.0;
+    _recordedTrackPoints.clear();
+    _recordedBreadcrumbs.clear();
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void addTrackPointForTesting(RecordedTrackPoint pt) {
+    _recordedTrackPoints.add(pt);
+    _recordedBreadcrumbs.add(pt.point);
+    notifyListeners();
+  }
+
+  /// Finalizes the current recording session, builds a RouteModel, saves it as GPX to disk and offline routes
+  Future<RouteModel?> saveRecordedTrack({
+    required String name,
+    ActivityType? activityType,
+  }) async {
+    final activity = activityType ?? _activityType;
+    final trackName = name.trim().isEmpty
+        ? 'Recorded Track ${DateTime.now().toString().substring(0, 16)}'
+        : name.trim();
+
+    final pointsToSave = List<RecordedTrackPoint>.from(_recordedTrackPoints);
+    if (pointsToSave.isEmpty && _recordedBreadcrumbs.isNotEmpty) {
+      final now = DateTime.now();
+      for (final pt in _recordedBreadcrumbs) {
+        pointsToSave.add(RecordedTrackPoint(
+          point: pt,
+          elevation: _currentData.currentElevationM,
+          speedKmH: _currentData.currentSpeedKmH,
+          timestamp: now,
+        ));
+      }
+    }
+
+    if (pointsToSave.isEmpty && _lastKnownGpsPosition != null) {
+      pointsToSave.add(RecordedTrackPoint(
+        point: _lastKnownGpsPosition!,
+        elevation: _currentData.currentElevationM,
+        speedKmH: _currentData.currentSpeedKmH,
+        timestamp: DateTime.now(),
+      ));
+    }
+
+    if (pointsToSave.isEmpty) {
+      discardTrackRecording();
+      return null;
+    }
+
+    final escapedName = GpxParser.escapeXml(trackName);
+    final buffer = StringBuffer();
+    buffer.writeln('<?xml version="1.0" encoding="UTF-8"?>');
+    buffer.writeln('<gpx version="1.1" creator="TrailPulse Telemetry OS" xmlns="http://www.topografix.com/GPX/1/1">');
+    buffer.writeln('  <metadata>');
+    buffer.writeln('    <name>$escapedName</name>');
+    buffer.writeln('    <time>${DateTime.now().toUtc().toIso8601String()}</time>');
+    buffer.writeln('  </metadata>');
+    buffer.writeln('  <trk>');
+    buffer.writeln('    <name>$escapedName</name>');
+    buffer.writeln('    <type>${activity.name}</type>');
+    buffer.writeln('    <trkseg>');
+    for (final pt in pointsToSave) {
+      buffer.writeln('      <trkpt lat="${pt.point.latitude}" lon="${pt.point.longitude}">');
+      buffer.writeln('        <ele>${pt.elevation.toStringAsFixed(1)}</ele>');
+      buffer.writeln('        <time>${pt.timestamp.toUtc().toIso8601String()}</time>');
+      buffer.writeln('      </trkpt>');
+    }
+    buffer.writeln('    </trkseg>');
+    buffer.writeln('  </trk>');
+    buffer.writeln('</gpx>');
+
+    final parsedRoute = GpxParser.parseGpx(
+      buffer.toString(),
+      defaultActivity: activity,
+      fallbackName: trackName,
+    );
+
+    final route = parsedRoute.copyWith(
+      id: 'recorded_${DateTime.now().millisecondsSinceEpoch}',
+      name: trackName,
+      activityType: activity,
+      isGpx: true,
+    );
+
+    await saveRouteOffline(route);
+
+    _isRecording = false;
+    _isRecordingPaused = false;
+    _recordingTimer?.cancel();
+    _recordingTimer = null;
+    _recordingDuration = Duration.zero;
+    _recordedDistanceMeters = 0.0;
+    _recordedElevationGainM = 0.0;
+    _recordedTrackPoints.clear();
+    _recordedBreadcrumbs.clear();
+    notifyListeners();
+
+    return route;
+  }
+
   void toggleRecording() {
-    if (_navigationState == NavigationState.active) {
-      pauseNavigation();
-    } else if (_navigationState == NavigationState.paused) {
-      resumeNavigation();
+    if (_isRecording) {
+      if (_isRecordingPaused) {
+        resumeTrackRecording();
+      } else {
+        pauseTrackRecording();
+      }
     } else {
-      _isRecording = !_isRecording;
-      notifyListeners();
+      startTrackRecording();
     }
   }
 
@@ -721,7 +905,7 @@ class TelemetryService extends ChangeNotifier {
     _simulationTimer?.cancel();
     _simDistanceTraveledKm = _currentData.distanceTraveledKm;
     _simulationTimer = Timer.periodic(const Duration(milliseconds: 200), (timer) {
-      if (!_isRecording || _activeRoute == null) return;
+      if ((_navigationState != NavigationState.active && !_isRecording) || _activeRoute == null) return;
       _simStep += 0.05;
 
       final isCycling = _activityType == ActivityType.cycling;
@@ -773,6 +957,24 @@ class TelemetryService extends ChangeNotifier {
       final vam = _calculateVam(currentSpeed, nextGrade);
       final (gpsPos, heading) = _interpolateGpsPosition(coords, progress, _currentData.currentHeadingDegrees);
       final eta = _formatEta(distanceLeft, currentSpeed, _activityType);
+
+      if (_isRecording && !_isRecordingPaused) {
+        if (_recordedBreadcrumbs.isEmpty ||
+            const Distance().as(LengthUnit.Meter, _recordedBreadcrumbs.last, gpsPos) >= 3.0) {
+          final distM = _recordedBreadcrumbs.isEmpty ? 0.0 : const Distance().as(LengthUnit.Meter, _recordedBreadcrumbs.last, gpsPos);
+          _recordedDistanceMeters += distM;
+          if (_recordedTrackPoints.isNotEmpty && nextEle > _recordedTrackPoints.last.elevation) {
+            _recordedElevationGainM += (nextEle - _recordedTrackPoints.last.elevation);
+          }
+          _recordedBreadcrumbs.add(gpsPos);
+          _recordedTrackPoints.add(RecordedTrackPoint(
+            point: gpsPos,
+            elevation: nextEle,
+            speedKmH: currentSpeed,
+            timestamp: DateTime.now(),
+          ));
+        }
+      }
 
       // 5. Bio-mechanical exertion responsive to slope incline
       final effortFactor = (1.0 + (nextGrade / 14.0)).clamp(0.7, 1.65);
@@ -904,6 +1106,18 @@ class TelemetryService extends ChangeNotifier {
     return climbed;
   }
 
+  static double computeSegmentGrade(ElevationPoint p1, ElevationPoint p2) {
+    final segDist = math.max(0.0, p2.distanceKm - p1.distanceKm);
+    final distMeters = segDist * 1000.0;
+    final eleDelta = p2.elevationM - p1.elevationM;
+    if (p1.gradePercent != 0.0 || p2.gradePercent != 0.0) {
+      return (p1.gradePercent + p2.gradePercent) / 2.0;
+    } else if (distMeters > 0) {
+      return (eleDelta / distMeters) * 100.0;
+    }
+    return 0.0;
+  }
+
   static SlopeZoneDistribution computeSlopeDistribution(
     List<ElevationPoint> profile,
     double totalDistanceKm,
@@ -923,8 +1137,7 @@ class TelemetryService extends ChangeNotifier {
       final segDist = math.max(0.0, p2.distanceKm - p1.distanceKm);
       if (segDist <= 0) continue;
 
-      // Grade for the segment: average of endpoints
-      final segGrade = (p1.gradePercent + p2.gradePercent) / 2.0;
+      final segGrade = computeSegmentGrade(p1, p2);
 
       if (segGrade < 4.0) {
         flatKm += segDist;
@@ -950,6 +1163,19 @@ class TelemetryService extends ChangeNotifier {
       steepAlpineKm: double.parse(steepKm.toStringAsFixed(1)),
       extremeWallKm: double.parse(extremeKm.toStringAsFixed(1)),
       totalDistanceKm: double.parse(baseDist.toStringAsFixed(1)),
+    );
+  }
+
+  /// Calculates slope distribution directly from a RouteModel.
+  /// Uses RouteModel.sampleSchauinsland() if route is null.
+  static SlopeZoneDistribution computeSlopeDistributionForRoute(RouteModel? route) {
+    final effectiveRoute = route ?? RouteModel.sampleSchauinsland();
+    if (effectiveRoute.elevationProfile.isEmpty) {
+      return const SlopeZoneDistribution.empty();
+    }
+    return computeSlopeDistribution(
+      effectiveRoute.elevationProfile,
+      effectiveRoute.totalDistanceKm,
     );
   }
 
@@ -983,19 +1209,8 @@ class TelemetryService extends ChangeNotifier {
     return (LatLng(lat, lon), heading);
   }
 
-  static double _calculateBearing(LatLng start, LatLng end) {
-    final lat1 = start.latitudeInRad;
-    final lat2 = end.latitudeInRad;
-    final dLon = (end.longitude - start.longitude) * (math.pi / 180.0);
-
-    final y = math.sin(dLon) * math.cos(lat2);
-    final x = math.cos(lat1) * math.sin(lat2) -
-        math.sin(lat1) * math.cos(lat2) * math.cos(dLon);
-
-    final radians = math.atan2(y, x);
-    final degrees = (radians * (180.0 / math.pi) + 360.0) % 360.0;
-    return degrees;
-  }
+  static double _calculateBearing(LatLng start, LatLng end) =>
+      TurnNavigationEngine.calculateBearing(start, end);
 
   static (double apex, double maxGrade) _extractApexAndMaxGrade(RouteModel route) {
     double apex = route.maxElevationM;
@@ -1075,18 +1290,53 @@ class TelemetryService extends ChangeNotifier {
     final userGps = LatLng(pos.latitude, pos.longitude);
     _lastKnownGpsPosition = userGps;
 
-    // Record breadcrumb path while recording is engaged
-    if (_isRecording) {
-      if (_recordedBreadcrumbs.isEmpty ||
-          const Distance().as(LengthUnit.Meter, _recordedBreadcrumbs.last, userGps) >= 3.0) {
-        _recordedBreadcrumbs.add(userGps);
-      }
-    }
-
     // Real GPS speed in km/h (speed is in m/s from Geolocator)
     final rawSpeedKmH = pos.speed * 3.6;
     // Suppress GPS jitter/drift when stationary (< 0.8 km/h or negative)
     final realSpeedKmH = (rawSpeedKmH >= 0.8 && pos.speed >= 0) ? rawSpeedKmH : 0.0;
+
+    if (realSpeedKmH > 0) {
+      if (realSpeedKmH > _sessionMaxSpeedKmH) {
+        _sessionMaxSpeedKmH = realSpeedKmH;
+      }
+      _sessionSpeedSumKmH += realSpeedKmH;
+      _sessionSpeedSamples++;
+    }
+    final realAvgSpeedKmH = _sessionSpeedSamples > 0
+        ? double.parse((_sessionSpeedSumKmH / _sessionSpeedSamples).toStringAsFixed(1))
+        : _currentData.avgSpeedKmH;
+    final realMaxSpeedKmH = _sessionMaxSpeedKmH > 0
+        ? double.parse(_sessionMaxSpeedKmH.toStringAsFixed(1))
+        : _currentData.maxSpeedKmH;
+
+    // Record breadcrumb path and track points while recording is engaged
+    if (_isRecording && !_isRecordingPaused) {
+      final now = DateTime.now();
+      if (_recordedBreadcrumbs.isEmpty) {
+        _recordedBreadcrumbs.add(userGps);
+        _recordedTrackPoints.add(RecordedTrackPoint(
+          point: userGps,
+          elevation: pos.altitude,
+          speedKmH: realSpeedKmH,
+          timestamp: now,
+        ));
+      } else {
+        final distM = const Distance().as(LengthUnit.Meter, _recordedBreadcrumbs.last, userGps);
+        if (distM >= 3.0) {
+          _recordedDistanceMeters += distM;
+          if (_recordedTrackPoints.isNotEmpty && pos.altitude > _recordedTrackPoints.last.elevation) {
+            _recordedElevationGainM += (pos.altitude - _recordedTrackPoints.last.elevation);
+          }
+          _recordedBreadcrumbs.add(userGps);
+          _recordedTrackPoints.add(RecordedTrackPoint(
+            point: userGps,
+            elevation: pos.altitude,
+            speedKmH: realSpeedKmH,
+            timestamp: now,
+          ));
+        }
+      }
+    }
 
     final realEle = pos.altitude;
     final realHeading = pos.heading >= 0 ? pos.heading : _currentData.currentHeadingDegrees;
@@ -1125,6 +1375,8 @@ class TelemetryService extends ChangeNotifier {
         currentLongitude: pos.longitude,
         currentHeadingDegrees: realHeading,
         currentSpeedKmH: double.parse(realSpeedKmH.toStringAsFixed(1)),
+        avgSpeedKmH: realAvgSpeedKmH,
+        maxSpeedKmH: realMaxSpeedKmH,
         currentElevationM: realEle > 0 ? double.parse(realEle.toStringAsFixed(1)) : curEle,
         currentGradePercent: double.parse(curGrade.toStringAsFixed(1)),
         distanceTraveledKm: double.parse(projection.distanceTraveledKm.toStringAsFixed(2)),
@@ -1156,9 +1408,11 @@ class TelemetryService extends ChangeNotifier {
         currentLongitude: pos.longitude,
         currentHeadingDegrees: realHeading,
         currentSpeedKmH: double.parse(realSpeedKmH.toStringAsFixed(1)),
+        avgSpeedKmH: realAvgSpeedKmH,
+        maxSpeedKmH: realMaxSpeedKmH,
         currentElevationM: double.parse(realEle.toStringAsFixed(1)),
         currentGradePercent: 0.0,
-        distanceTraveledKm: 0.0,
+        distanceTraveledKm: double.parse((_recordedDistanceMeters / 1000.0).toStringAsFixed(2)),
         distanceRemainingKm: 0.0,
         gpsAccuracyM: double.parse(pos.accuracy.toStringAsFixed(1)),
         heartRateBpm: null,
@@ -1181,6 +1435,7 @@ class TelemetryService extends ChangeNotifier {
   void dispose() {
     _turnEngine.dispose();
     _gpsSubscription?.cancel();
+    _recordingTimer?.cancel();
     stopSimulation();
     super.dispose();
   }

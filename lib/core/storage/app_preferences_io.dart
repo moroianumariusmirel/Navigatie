@@ -53,11 +53,16 @@ class AppPreferencesPlatformStorage {
         if (file == null) return false;
         final jsonStr = jsonEncode(prefs);
         final tempFile = File('${file.path}.tmp');
-        await tempFile.writeAsString(jsonStr, flush: true);
-        if (Platform.isWindows && await file.exists()) {
-          await file.delete();
+        if (testDirectory != null) {
+          tempFile.writeAsStringSync(jsonStr, flush: true);
+          tempFile.renameSync(file.path);
+        } else {
+          await tempFile.writeAsString(jsonStr, flush: true);
+          if (Platform.isWindows && await file.exists()) {
+            await file.delete();
+          }
+          await tempFile.rename(file.path);
         }
-        await tempFile.rename(file.path);
         debugPrint('[AppPreferencesPlatformStorage] Saved preferences atomically: $jsonStr');
         return true;
       } catch (e) {

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 import '../../../theme/app_colors.dart';
 import '../../../theme/app_typography.dart';
 import '../../../core/models/telemetry_data.dart';
@@ -7,10 +8,12 @@ import '../../../core/models/route_model.dart';
 import '../../../core/telemetry/telemetry_service.dart';
 import 'metric_tile.dart';
 import 'elevation_slicer_widget.dart';
+import 'track_recording_tile.dart';
 
 class TacticalBentoMatrix extends StatelessWidget {
   final TelemetryData telemetry;
   final RouteModel? route;
+  final TelemetryService? telemetryService;
   final List<BentoTileType> tileOrder;
   final void Function(int fromIndex, int toIndex)? onSwapTiles;
   final VoidCallback? onResetOrder;
@@ -20,6 +23,7 @@ class TacticalBentoMatrix extends StatelessWidget {
     super.key,
     required this.telemetry,
     this.route,
+    this.telemetryService,
     this.tileOrder = TelemetryService.defaultBentoTileOrder,
     this.onSwapTiles,
     this.onResetOrder,
@@ -29,13 +33,14 @@ class TacticalBentoMatrix extends StatelessWidget {
   (String, Color) _getGradeBadge(double grade) {
     if (grade <= -8.0) return ('STEEP DESCENT', AppColors.secondaryContainer);
     if (grade < -1.5) return ('DESCENT', AppColors.secondaryContainer);
-    if (grade.abs() <= 1.5) return ('FLAT', AppColors.slopeFlat);
-    if (grade <= 6.0) return ('MODERATE', AppColors.slopeModerate);
-    if (grade <= 11.0) return ('STEEP WALL', AppColors.slopeSteep);
+    if (grade < 4.0) return ('FLAT', AppColors.slopeFlat);
+    if (grade < 8.0) return ('MODERATE', AppColors.slopeModerate);
+    if (grade < 15.0) return ('STEEP WALL', AppColors.slopeSteep);
     return ('EXTREME PITCH', AppColors.slopeExtreme);
   }
 
   Widget _buildTile(
+    BuildContext context,
     BentoTileType type,
     double grade,
     Color gradeColor,
@@ -45,6 +50,13 @@ class TacticalBentoMatrix extends StatelessWidget {
     String etaUnit,
   ) {
     switch (type) {
+      case BentoTileType.trackRecording:
+        final service = telemetryService ?? context.watch<TelemetryService>();
+        return TrackRecordingTile(
+          key: const Key('metric_tile_track_recording'),
+          telemetryService: service,
+        );
+
       case BentoTileType.heartRate:
         return MetricTile(
           key: const Key('metric_tile_heart_rate'),
@@ -322,6 +334,7 @@ class TacticalBentoMatrix extends StatelessWidget {
                           final isEnabled = activeSet.contains(type);
 
                           final (iconData, iconColor) = switch (type) {
+                            BentoTileType.trackRecording => (Icons.fiber_manual_record_rounded, AppColors.error),
                             BentoTileType.heartRate => (Icons.favorite_rounded, AppColors.error),
                             BentoTileType.speed => (Icons.speed_rounded, AppColors.primary),
                             BentoTileType.grade => (Icons.trending_up_rounded, AppColors.slopeSteep),
@@ -518,6 +531,7 @@ class TacticalBentoMatrix extends StatelessWidget {
                   final tileHeight = isFull ? 195.0 : itemHeight;
 
                   final tileWidget = _buildTile(
+                    context,
                     type,
                     grade,
                     gradeColor,

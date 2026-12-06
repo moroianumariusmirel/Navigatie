@@ -1,7 +1,28 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'package:latlong2/latlong.dart';
 import '../offline_routing_graph.dart';
 import 'pmtiles_road_extractor.dart';
+
+Future<void> _buildGraphIsolate(Map<String, String> args) async {
+  final pmtilesPath = args['pmtilesPath']!;
+  final rgraphPath = args['rgraphPath']!;
+  final pmtilesFile = File(pmtilesPath);
+  final rgraphFile = File(rgraphPath);
+
+  final segments = await PmtilesRoadExtractor.extractRoadSegments(pmtilesFile);
+  final graph = RoadGraphBuilder.buildGraph(segments);
+  final bytes = graph.toBinaryBytes();
+
+  final tmpFile = File('$rgraphPath.tmp_${DateTime.now().microsecondsSinceEpoch}');
+  tmpFile.writeAsBytesSync(bytes, flush: true);
+  if (rgraphFile.existsSync()) {
+    try {
+      rgraphFile.deleteSync();
+    } catch (_) {}
+  }
+  tmpFile.renameSync(rgraphPath);
+}
 
 /// Builds an [OfflineRoutingGraph] from raw extracted road segments,
 /// snapping nearby endpoints to heal tile boundaries and connecting intersections.
@@ -81,26 +102,20 @@ class RoadGraphBuilder {
     return graph;
   }
 
-  /// Builds a graph directly from a PMTiles file and saves it as `.rgraph` binary/json
+  /// Builds a graph directly from a PMTiles file in a background isolate and saves it as compact `.rgraph` binary
   static Future<OfflineRoutingGraph> buildAndSaveFromPmtiles(
     File pmtilesFile,
     File destinationRgraphFile, {
     void Function(double progress, String status)? onProgress,
   }) async {
-    onProgress?.call(0.1, 'Extracting roads from vector tiles...');
-    final segments = await PmtilesRoadExtractor.extractRoadSegments(
-      pmtilesFile,
-      onProgress: (p, s) {
-        onProgress?.call(0.1 + p * 0.7, s);
-      },
-    );
+    onProgress?.call(0.1, 'Building offline road graph in background isolate...');
+    await Isolate.run(() => _buildGraphIsolate({
+      'pmtilesPath': pmtilesFile.path,
+      'rgraphPath': destinationRgraphFile.path,
+    }));
 
-    onProgress?.call(0.85, 'Connecting road network topology...');
-    final graph = buildGraph(segments);
-
-    onProgress?.call(0.95, 'Saving offline routing graph...');
-    final jsonStr = graph.toJsonString();
-    await destinationRgraphFile.writeAsString(jsonStr);
+    onProgress?.call(0.9, 'Loading offline routing graph...');
+    final graph = await OfflineRoutingGraph.loadFromFile(destinationRgraphFile);
 
     onProgress?.call(1.0, 'Offline routing graph ready!');
     return graph;

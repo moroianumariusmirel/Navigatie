@@ -39,7 +39,11 @@ class GpxPlatformStorage {
       final file = File('$dirPath/$safeName.gpx');
 
       final gpxContent = GpxParser.exportToGpx(route);
-      await file.writeAsString(gpxContent);
+      if (testDirectory != null) {
+        file.writeAsStringSync(gpxContent);
+      } else {
+        await file.writeAsString(gpxContent);
+      }
       debugPrint('[GpxStorageService] Saved GPX to: ${file.path}');
       return true;
     } catch (e) {
@@ -79,7 +83,7 @@ class GpxPlatformStorage {
                 );
               }
               // Preserve the file base name as route id so deletion and deduplication work accurately
-              loadedRoutes.add(route.copyWith(id: fileBaseName));
+              loadedRoutes.add(route.copyWith(id: fileBaseName, isGpx: true));
             } catch (e) {
               debugPrint('[GpxStorageService] Error parsing saved file ${entity.path}: $e');
             }

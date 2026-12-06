@@ -5,6 +5,7 @@ import '../../theme/app_typography.dart';
 import '../../core/telemetry/telemetry_service.dart';
 import '../../core/models/activity_type.dart';
 import '../../core/models/route_model.dart';
+import '../planner/planner_screen.dart';
 import '../planner/widgets/route_loader_modal.dart';
 import '../widgets/interactive_route_map.dart';
 import '../offline/offline_maps_screen.dart';
@@ -348,13 +349,13 @@ class _ExploreScreenState extends State<ExploreScreen> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              _ExploreActivityToggle(
+                              ActivityToggle(
                                 currentActivity: telemetry.activityType,
                                 onChanged: (type) {
                                   telemetry.setActivityType(type);
                                 },
                               ),
-                              _ExploreLoadRouteButton(
+                              LoadRouteButton(
                                 onTap: () {
                                   RouteLoaderModal.show(
                                       context, telemetry.activityType);
@@ -665,173 +666,6 @@ class _ExploreScreenState extends State<ExploreScreen> {
                         ],
                       ),
                     ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Activity Toggle (Cycling vs Hiking) matching PlannerScreen
-class _ExploreActivityToggle extends StatelessWidget {
-  final ActivityType currentActivity;
-  final ValueChanged<ActivityType> onChanged;
-
-  const _ExploreActivityToggle({
-    required this.currentActivity,
-    required this.onChanged,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final isCycling = currentActivity == ActivityType.cycling;
-
-    return Container(
-      height: 38,
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: AppColors.outlineVariant.withOpacity(0.4),
-          width: 1,
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // Cycling Option
-          GestureDetector(
-            onTap: () => onChanged(ActivityType.cycling),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color:
-                    isCycling ? AppColors.primaryContainer : Colors.transparent,
-                borderRadius: BorderRadius.circular(16),
-                boxShadow: isCycling
-                    ? [
-                        BoxShadow(
-                          color: AppColors.primaryContainer.withOpacity(0.3),
-                          blurRadius: 6,
-                          offset: const Offset(0, 1),
-                        )
-                      ]
-                    : null,
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.directions_bike,
-                    size: 15,
-                    color: isCycling
-                        ? AppColors.onPrimary
-                        : AppColors.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    'CYCLING',
-                    style: AppTypography.labelCaps.copyWith(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      color: isCycling
-                          ? AppColors.onPrimary
-                          : AppColors.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          // Hiking Option
-          GestureDetector(
-            onTap: () => onChanged(ActivityType.hiking),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color: !isCycling
-                    ? AppColors.secondaryContainer
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(16),
-                boxShadow: !isCycling
-                    ? [
-                        BoxShadow(
-                          color: AppColors.secondaryContainer.withOpacity(0.3),
-                          blurRadius: 6,
-                          offset: const Offset(0, 1),
-                        )
-                      ]
-                    : null,
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.hiking,
-                    size: 15,
-                    color: !isCycling
-                        ? AppColors.onSecondary
-                        : AppColors.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    'HIKING',
-                    style: AppTypography.labelCaps.copyWith(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      color: !isCycling
-                          ? AppColors.onSecondary
-                          : AppColors.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Load Route Button matching PlannerScreen
-class _ExploreLoadRouteButton extends StatelessWidget {
-  final VoidCallback onTap;
-
-  const _ExploreLoadRouteButton({required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(18),
-      child: Container(
-        height: 38,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: AppColors.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: AppColors.secondaryFixed.withOpacity(0.5),
-            width: 1,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.file_upload_outlined,
-                size: 16, color: AppColors.secondaryFixed),
-            const SizedBox(width: 6),
-            Text(
-              'LOAD GPX',
-              style: AppTypography.labelCaps.copyWith(
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
-                color: AppColors.secondaryFixed,
-              ),
             ),
           ],
         ),

@@ -7,6 +7,7 @@ import 'package:pmtiles/pmtiles.dart';
 import 'package:pmtiles/src/directory.dart' as pmtiles_dir;
 import 'package:vector_tile/vector_tile.dart';
 import '../offline_routing_graph.dart';
+import '../routing_engine.dart';
 
 /// A raw road segment extracted from a vector tile feature
 class ExtractedRoadSegment {
@@ -25,12 +26,18 @@ class ExtractedRoadSegment {
 
 /// Extractor that scans `.pmtiles` archives at zoom 14 and extracts routable road geometry
 class PmtilesRoadExtractor {
-  /// Maps Protomaps `kind` and `kind_detail` property tags to our [RoadType] enum
+  /// Maps Protomaps and OpenMapTiles property tags to our [RoadType] enum
   static RoadType parseRoadType(Map<String, dynamic>? properties) {
     if (properties == null) return RoadType.residential;
 
-    final kind = properties['kind']?.toString().toLowerCase();
-    final detail = properties['kind_detail']?.toString().toLowerCase();
+    final detail = (properties['kind_detail'] ??
+            properties['subclass'] ??
+            properties['highway'])
+        ?.toString()
+        .toLowerCase();
+    final kind = (properties['kind'] ?? properties['class'])
+        ?.toString()
+        .toLowerCase();
 
     // Specific detail check first
     if (detail != null) {
@@ -53,6 +60,7 @@ class PmtilesRoadExtractor {
         case 'living_street':
         case 'unclassified':
         case 'service':
+        case 'minor':
           return RoadType.residential;
         case 'track':
           return RoadType.track;
@@ -70,21 +78,32 @@ class PmtilesRoadExtractor {
 
     if (kind != null) {
       switch (kind) {
+        case 'motorway':
+          return RoadType.motorway;
         case 'highway':
         case 'major_road':
+        case 'trunk':
+        case 'primary':
           return RoadType.primary;
         case 'minor_road':
+        case 'secondary':
+        case 'tertiary':
           return RoadType.secondary;
         case 'track':
           return RoadType.track;
         case 'path':
+        case 'bridleway':
           return RoadType.path;
         case 'cycleway':
           return RoadType.cycleway;
         case 'footway':
         case 'pedestrian':
+        case 'steps':
           return RoadType.footway;
         case 'other':
+        case 'service':
+        case 'residential':
+        case 'unclassified':
           return RoadType.residential;
       }
     }
@@ -116,9 +135,9 @@ class PmtilesRoadExtractor {
     try {
       final header = archive.header;
       final maxZoom = header.maxZoom;
-      if (maxZoom < 12) {
+      if (maxZoom < kMinRoutingZoom) {
         throw StateError(
-          'Map region max zoom ($maxZoom) is too low for street-level routing; zoom >= 12 required.',
+          'Map region max zoom ($maxZoom) is too low for street-level routing; zoom >= $kMinRoutingZoom required.',
         );
       }
       final targetZoom = math.min(14, maxZoom);
@@ -137,9 +156,18 @@ class PmtilesRoadExtractor {
               if (leafOffset > 0 && entry.length > 0) {
                 await raf.setPosition(leafOffset + entry.offset);
                 final compressed = await raf.read(entry.length);
-                final uncompressed = header.internalCompression == Compression.none
-                    ? compressed
-                    : zlib.decoder.convert(compressed);
+                Uint8List uncompressed;
+                if (header.internalCompression == Compression.none) {
+                  uncompressed = compressed;
+                } else if (header.internalCompression == Compression.gzip) {
+                  uncompressed = Uint8List.fromList(gzip.decoder.convert(compressed));
+                } else {
+                  try {
+                    uncompressed = Uint8List.fromList(gzip.decoder.convert(compressed));
+                  } catch (_) {
+                    uncompressed = Uint8List.fromList(zlib.decoder.convert(compressed));
+                  }
+                }
                 final leafDir = pmtiles_dir.Directory.from(uncompressed, header: header);
                 dirQueue.add(leafDir);
               }
@@ -175,14 +203,15 @@ class PmtilesRoadExtractor {
               final extent = layer.extent;
 
               for (final feat in layer.features) {
+                feat.decodeGeometry();
+                feat.decodeProperties();
                 final props = feat.properties?.map((k, v) => MapEntry(k, v.value));
                 final roadType = parseRoadType(props);
 
-                final name = props?['name']?.toString();
+                final name = props?['name']?.toString() ?? props?['ref']?.toString();
                 final onewayVal = props?['oneway'];
-                final isOneWay = onewayVal == true || onewayVal == 'yes' || onewayVal == 1;
+                final isOneWay = onewayVal == true || onewayVal == 'yes' || onewayVal == 1 || onewayVal == '1';
 
-                feat.decodeGeometry();
                 final geom = feat.geometry;
 
                 if (geom is GeometryLineString) {

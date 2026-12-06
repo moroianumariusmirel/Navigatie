@@ -5,6 +5,7 @@ import '../../../theme/app_typography.dart';
 import '../../../core/models/telemetry_data.dart';
 import '../../../core/models/route_model.dart';
 import '../../../core/models/elevation_point.dart';
+import '../../../core/telemetry/telemetry_service.dart';
 
 class ElevationSlicerWidget extends StatelessWidget {
   final TelemetryData telemetry;
@@ -20,7 +21,9 @@ class ElevationSlicerWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final profile = route?.elevationProfile ?? RouteModel.sampleSchauinsland().elevationProfile;
+    final effectiveRoute = route ?? RouteModel.sampleSchauinsland();
+    final profile = effectiveRoute.elevationProfile;
+    final slopeDist = TelemetryService.computeSlopeDistributionForRoute(route);
 
     return Container(
       margin: margin,
@@ -153,32 +156,6 @@ class ElevationSlicerWidget extends StatelessWidget {
                         ),
                       ),
                     ),
-
-                    // Apex Callout Label
-                    Positioned(
-                      top: 4,
-                      right: 4,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Text(
-                            'APEX ${telemetry.apexElevationM.toInt()}m',
-                            style: AppTypography.microCaps.copyWith(
-                              color: AppColors.error,
-                              fontWeight: FontWeight.w900,
-                              fontSize: 9,
-                            ),
-                          ),
-                          Text(
-                            '+${telemetry.maxGradePercent.toStringAsFixed(1)}% MAX',
-                            style: AppTypography.microCaps.copyWith(
-                              color: AppColors.onSurfaceVariant,
-                              fontSize: 8,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
                   ],
                 );
               },
@@ -190,7 +167,9 @@ class ElevationSlicerWidget extends StatelessWidget {
           // Distance Reference Axis
           Builder(
             builder: (context) {
-              final total = telemetry.totalDistanceKm;
+              final total = effectiveRoute.totalDistanceKm > 0
+                  ? effectiveRoute.totalDistanceKm
+                  : telemetry.totalDistanceKm;
               final d1 = (total * 0.33).toStringAsFixed(1);
               final d2 = (total * 0.66).toStringAsFixed(1);
               final dEnd = total.toStringAsFixed(1);
@@ -219,14 +198,38 @@ class ElevationSlicerWidget extends StatelessWidget {
 
           const SizedBox(height: 8),
 
-          // Pitch Gradient Color Code Legend
-          const Row(
+          const SizedBox(height: 8),
+
+          // Proportional Slope Distribution Segmented Bar
+          _SegmentedSlopeBar(distribution: slopeDist),
+
+          const SizedBox(height: 6),
+
+          // Pitch Gradient Color Code Legend with Dynamic Route Percentages
+          Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              _LegendItem(color: AppColors.slopeFlat, label: '0-3%'),
-              _LegendItem(color: AppColors.slopeModerate, label: '4-7%'),
-              _LegendItem(color: AppColors.slopeSteep, label: '8-12%'),
-              _LegendItem(color: AppColors.slopeExtreme, label: '15%+ EXTREME'),
+              _LegendItem(
+                color: AppColors.slopeFlat,
+                label: '0-3%',
+                percent: (slopeDist.flatRollersPercentage * 100).round(),
+              ),
+              _LegendItem(
+                color: AppColors.slopeModerate,
+                label: '4-7%',
+                percent: (slopeDist.moderateClimbPercentage * 100).round(),
+              ),
+              _LegendItem(
+                color: AppColors.slopeSteep,
+                label: '8-12%',
+                percent: (slopeDist.steepAlpinePercentage * 100).round(),
+              ),
+              _LegendItem(
+                color: AppColors.slopeExtreme,
+                label: '15%+',
+                percent: (slopeDist.extremeWallPercentage * 100).round(),
+                isExtreme: true,
+              ),
             ],
           ),
         ],
@@ -235,31 +238,96 @@ class ElevationSlicerWidget extends StatelessWidget {
   }
 }
 
-class _LegendItem extends StatelessWidget {
-  final Color color;
-  final String label;
+class _SegmentedSlopeBar extends StatelessWidget {
+  final SlopeZoneDistribution distribution;
 
-  const _LegendItem({required this.color, required this.label});
+  const _SegmentedSlopeBar({required this.distribution});
 
   @override
   Widget build(BuildContext context) {
+    final flatFlex = (distribution.flatRollersPercentage * 1000).round();
+    final modFlex = (distribution.moderateClimbPercentage * 1000).round();
+    final steepFlex = (distribution.steepAlpinePercentage * 1000).round();
+    final extFlex = (distribution.extremeWallPercentage * 1000).round();
+    final totalFlex = flatFlex + modFlex + steepFlex + extFlex;
+
+    if (totalFlex <= 0) {
+      return Container(
+        height: 4,
+        decoration: BoxDecoration(
+          color: AppColors.surfaceContainerLowest,
+          borderRadius: BorderRadius.circular(2),
+        ),
+      );
+    }
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(3),
+      child: SizedBox(
+        height: 4,
+        child: Row(
+          children: [
+            if (flatFlex > 0)
+              Expanded(
+                flex: flatFlex,
+                child: Container(color: AppColors.slopeFlat),
+              ),
+            if (modFlex > 0)
+              Expanded(
+                flex: modFlex,
+                child: Container(color: AppColors.slopeModerate),
+              ),
+            if (steepFlex > 0)
+              Expanded(
+                flex: steepFlex,
+                child: Container(color: AppColors.slopeSteep),
+              ),
+            if (extFlex > 0)
+              Expanded(
+                flex: extFlex,
+                child: Container(color: AppColors.slopeExtreme),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LegendItem extends StatelessWidget {
+  final Color color;
+  final String label;
+  final int? percent;
+  final bool isExtreme;
+
+  const _LegendItem({
+    required this.color,
+    required this.label,
+    this.percent,
+    this.isExtreme = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final displayText = percent != null ? '$label • $percent%' : label;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Container(
-          width: 8,
-          height: 8,
+          width: 7,
+          height: 7,
           decoration: BoxDecoration(
             color: color,
             borderRadius: BorderRadius.circular(2),
           ),
         ),
-        const SizedBox(width: 4),
+        const SizedBox(width: 3.5),
         Text(
-          label,
+          displayText,
           style: AppTypography.microCaps.copyWith(
-            fontSize: 8,
-            color: AppColors.onSurfaceVariant,
+            fontSize: 8.0,
+            fontWeight: FontWeight.w700,
+            color: isExtreme && (percent ?? 0) > 0 ? AppColors.error : AppColors.onSurfaceVariant,
           ),
         ),
       ],
@@ -321,28 +389,31 @@ class _ElevationProfilePainter extends CustomPainter {
 
     canvas.drawPath(fillPath, fillPaint);
 
-    // 2. Multi-Color Gradient Stroke
-    final strokePath = Path()..moveTo(points.first.dx, points.first.dy);
+    // 2. Multi-Color Segment Strokes based on actual route slope severity
     for (int i = 1; i < points.length; i++) {
-      strokePath.lineTo(points[i].dx, points[i].dy);
+      final pPrev = profile[i - 1];
+      final pCurr = profile[i];
+      final segGrade = TelemetryService.computeSegmentGrade(pPrev, pCurr);
+
+      final Color segColor;
+      if (segGrade < 4.0) {
+        segColor = AppColors.slopeFlat;
+      } else if (segGrade < 8.0) {
+        segColor = AppColors.slopeModerate;
+      } else if (segGrade < 15.0) {
+        segColor = AppColors.slopeSteep;
+      } else {
+        segColor = AppColors.slopeExtreme;
+      }
+
+      final segPaint = Paint()
+        ..color = segColor
+        ..strokeWidth = 3.5
+        ..strokeCap = StrokeCap.round
+        ..style = PaintingStyle.stroke;
+
+      canvas.drawLine(points[i - 1], points[i], segPaint);
     }
-
-    final strokePaint = Paint()
-      ..shader = const LinearGradient(
-        colors: [
-          AppColors.slopeFlat,
-          AppColors.slopeModerate,
-          AppColors.slopeSteep,
-          AppColors.slopeExtreme,
-          AppColors.slopeFlat,
-        ],
-        stops: [0.0, 0.35, 0.65, 0.85, 1.0],
-      ).createShader(Offset.zero & size)
-      ..strokeWidth = 3.5
-      ..strokeCap = StrokeCap.round
-      ..style = PaintingStyle.stroke;
-
-    canvas.drawPath(strokePath, strokePaint);
 
     // 3. Grid Lines
     final gridPaint = Paint()
@@ -352,20 +423,7 @@ class _ElevationProfilePainter extends CustomPainter {
     canvas.drawLine(Offset(0, size.height * 0.3), Offset(size.width, size.height * 0.3), gridPaint);
     canvas.drawLine(Offset(0, size.height * 0.6), Offset(size.width, size.height * 0.6), gridPaint);
 
-    // 4. Summit Apex Circle Marker (Point at highest elevation)
-    final apexPoint = points.reduce((curr, next) => curr.dy < next.dy ? curr : next);
-    final apexCirclePaint = Paint()
-      ..color = AppColors.error
-      ..style = PaintingStyle.fill;
-    final apexBorderPaint = Paint()
-      ..color = AppColors.errorContainer
-      ..strokeWidth = 2.0
-      ..style = PaintingStyle.stroke;
-
-    canvas.drawCircle(apexPoint, 4.5, apexCirclePaint);
-    canvas.drawCircle(apexPoint, 4.5, apexBorderPaint);
-
-    // 5. User Position Needle
+    // 4. User Position Needle
     final currentX = size.width * progressRatio;
     final needlePaint = Paint()
       ..color = AppColors.secondaryContainer

@@ -57,4 +57,7 @@ class AppColors {
   static const Color slopeModerate = Color(0xFFFFB868); // 4 - 7% (Amber)
   static const Color slopeSteep = Color(0xFFFFB4AB);    // 8 - 12% (Red)
   static const Color slopeExtreme = Color(0xFF93000A);  // 15%+ (Deep Crimson)
+
+  // GPX Track Display Color (#7fc876)
+  static const Color gpxRoute = Color(0xFF7FC876);
 }

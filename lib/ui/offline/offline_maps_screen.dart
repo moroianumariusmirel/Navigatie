@@ -29,9 +29,12 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
   @override
   void initState() {
     super.initState();
-    _downloadService.initialize();
     _downloadService.addListener(_onServiceUpdate);
-    _downloadService.syncManifest();
+    if (!_downloadService.isInitialized) {
+      _downloadService.initialize();
+    } else {
+      _downloadService.syncManifest();
+    }
   }
 
   @override
@@ -114,120 +117,66 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Icon(Icons.offline_pin_rounded, color: themeColor, size: 20),
-                  const SizedBox(width: 8),
-                  Text(
-                    'OFFLINE VECTOR MAPS',
-                    style: AppTypography.labelCaps.copyWith(
-                      color: AppColors.primary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w800,
+              Expanded(
+                child: Row(
+                  children: [
+                    Icon(Icons.offline_pin_rounded, color: themeColor, size: 20),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        'OFFLINE VECTOR MAPS',
+                        style: AppTypography.labelCaps.copyWith(
+                          color: AppColors.primary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // Sync sizes button
-                  InkWell(
-                    onTap: () async {
-                      final success = await _downloadService.syncManifest();
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            backgroundColor: AppColors.surfaceContainerHigh,
-                            duration: const Duration(seconds: 2),
-                            content: Text(
-                              success
-                                  ? 'Map catalog & sizes synced with server'
-                                  : 'Could not connect to server, using cached sizes',
-                              style: TextStyle(
-                                color: success ? AppColors.secondaryFixed : AppColors.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
-                        );
-                      }
-                    },
-                    borderRadius: BorderRadius.circular(8),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: AppColors.surfaceContainerLowest,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: AppColors.outlineVariant.withOpacity(0.5)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _downloadService.isSyncingManifest
-                              ? SizedBox(
-                                  width: 12,
-                                  height: 12,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 1.5,
-                                    valueColor: AlwaysStoppedAnimation<Color>(themeColor),
-                                  ),
-                                )
-                              : Icon(Icons.sync_rounded, color: themeColor, size: 14),
-                          const SizedBox(width: 4),
-                          Text(
-                            'SYNC',
-                            style: AppTypography.microCaps.copyWith(
-                              color: AppColors.primary,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
+              const SizedBox(width: 8),
 
-                  // Import local .pmtiles button
-                  InkWell(
-                    onTap: () async {
-                      final result = await _downloadService.importLocalPmtilesFile();
-                      if (result != null && mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            backgroundColor: AppColors.surfaceContainerHigh,
-                            content: Text(
-                              'Imported offline map: ${result.name} (${result.sizeMb} MB)',
-                              style: const TextStyle(color: AppColors.primaryContainer),
-                            ),
-                          ),
-                        );
-                      }
-                    },
+              // Import local .pmtiles button
+              InkWell(
+                onTap: () async {
+                  final result = await _downloadService.importLocalPmtilesFile();
+                  if (result != null && mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        backgroundColor: AppColors.surfaceContainerHigh,
+                        content: Text(
+                          'Imported offline map: ${result.name} (${result.sizeMb} MB)',
+                          style: const TextStyle(color: AppColors.primaryContainer),
+                        ),
+                      ),
+                    );
+                  }
+                },
+                borderRadius: BorderRadius.circular(8),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceContainerLowest,
                     borderRadius: BorderRadius.circular(8),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: AppColors.surfaceContainerLowest,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: AppColors.outlineVariant.withOpacity(0.5)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.file_open_outlined, color: themeColor, size: 14),
-                          const SizedBox(width: 5),
-                          Text(
-                            'IMPORT .PMTILES',
-                            style: AppTypography.microCaps.copyWith(
-                              color: AppColors.primary,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                    border: Border.all(color: AppColors.outlineVariant.withOpacity(0.5)),
                   ),
-                ],
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.file_open_outlined, color: themeColor, size: 14),
+                      const SizedBox(width: 5),
+                      Text(
+                        'IMPORT .PMTILES',
+                        style: AppTypography.microCaps.copyWith(
+                          color: AppColors.primary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ],
           ),

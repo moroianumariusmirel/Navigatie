@@ -9,23 +9,33 @@ class TrailPulseVectorThemes {
   TrailPulseVectorThemes._();
 
   static vtr.Theme? _cachedOutdoorLight;
+  static vtr.Theme? _cachedOutdoorLightWithContours;
   static vtr.Theme? _cachedTacticalDark;
+  static vtr.Theme? _cachedTacticalDarkWithContours;
 
   /// High-Contrast Outdoor Light Theme (CyclOSM / OpenStreetMap outdoor inspired).
   ///
   /// - Background & Earth: Warm outdoor parchment / clean light gray
-  /// - Highways / Motorways: Vibrant orange (#FFA040) with amber borders
-  /// - Major Roads: Bright primary yellow (#FFF275) with protective casing
-  /// - Minor Roads / Streets: Crisp high-contrast white (#FFFFFF) with borders (zoom 10+)
+  /// - Highways / Motorways: Vibrant orange (#FF9800) with burnt-orange casing
+  /// - Major Roads: Bright primary gold-yellow (#FFEB3B) with protective casing
+  /// - Medium Roads: Warm cream-yellow (#FFF9C4) for secondary/tertiary routes
+  /// - Minor Roads / Streets: Crisp high-contrast white (#FFFFFF) with slate casing (zoom 10+)
   /// - Cycleways: Neon emerald green (#00C853)
-  /// - Mountain Tracks & Gravel: Earth brown dashed lines (#8D6E63)
-  /// - Hiking Paths & Singletrack: Deep amber dashed lines (#E65100)
-  /// - Water bodies & Rivers: Navigation blue (#74B4E8 / #5B9FD6)
+  /// - Mountain Tracks & Gravel: Earth brown dashed lines (#5D4037)
+  /// - Hiking Paths & Singletrack: Vivid trail red-amber dashed lines (#D84315)
+  /// - Water bodies & Rivers: Navigation blue (#74B4E8 / #29B6F6)
   /// - Forests & Parks: Soft outdoor lush green (#C8E6C9)
-  /// - Places & Labels: Dark charcoal with crisp white protective halo
-  static vtr.Theme outdoorLight({vtr.Logger? logger}) {
+  /// - Buildings: Clean subtle footprint (#E0E3DA) at zoom 13+
+  /// - Topographic Contours: High-contrast sienna/brown isolines (20m, 50m, 100m) with labels
+  static vtr.Theme outdoorLight({bool hasContours = false, vtr.Logger? logger}) {
+    if (hasContours) {
+      if (_cachedOutdoorLightWithContours != null) return _cachedOutdoorLightWithContours!;
+      final themeData = _buildOutdoorLightThemeData(hasContours: true);
+      _cachedOutdoorLightWithContours = vtr.ThemeReader(logger: logger).read(themeData);
+      return _cachedOutdoorLightWithContours!;
+    }
     if (_cachedOutdoorLight != null) return _cachedOutdoorLight!;
-    final themeData = _buildOutdoorLightThemeData();
+    final themeData = _buildOutdoorLightThemeData(hasContours: false);
     _cachedOutdoorLight = vtr.ThemeReader(logger: logger).read(themeData);
     return _cachedOutdoorLight!;
   }
@@ -34,21 +44,32 @@ class TrailPulseVectorThemes {
   ///
   /// Solves the pitch-black 1.2:1 contrast issue of stock dark themes by using
   /// high-luminance neon cyan, warm amber, and white roads on dark OLED slate.
-  static vtr.Theme tacticalDark({vtr.Logger? logger}) {
+  static vtr.Theme tacticalDark({bool hasContours = false, vtr.Logger? logger}) {
+    if (hasContours) {
+      if (_cachedTacticalDarkWithContours != null) return _cachedTacticalDarkWithContours!;
+      final themeData = _buildTacticalDarkThemeData(hasContours: true);
+      _cachedTacticalDarkWithContours = vtr.ThemeReader(logger: logger).read(themeData);
+      return _cachedTacticalDarkWithContours!;
+    }
     if (_cachedTacticalDark != null) return _cachedTacticalDark!;
-    final themeData = _buildTacticalDarkThemeData();
+    final themeData = _buildTacticalDarkThemeData(hasContours: false);
     _cachedTacticalDark = vtr.ThemeReader(logger: logger).read(themeData);
     return _cachedTacticalDark!;
   }
 
-  static Map<String, dynamic> _buildOutdoorLightThemeData() {
+  static Map<String, dynamic> _buildOutdoorLightThemeData({bool hasContours = false}) {
     return {
       "version": 8,
       "sources": {
         "protomaps": {
           "type": "vector",
           "attribution": "Protomaps © OpenStreetMap contributors",
-        }
+        },
+        if (hasContours)
+          "contours": {
+            "type": "vector",
+            "attribution": "Topographic Elevation Contours",
+          }
       },
       "layers": [
         // 1. Background Canvas
@@ -130,6 +151,18 @@ class TrailPulseVectorThemes {
             "fill-opacity": 0.65,
           }
         },
+        // 4b. Buildings Footprints (at zoom 13+)
+        {
+          "id": "tp_buildings",
+          "type": "fill",
+          "source": "protomaps",
+          "source-layer": "buildings",
+          "minzoom": 13,
+          "paint": {
+            "fill-color": "#E0E3DA",
+            "fill-opacity": 0.80,
+          }
+        },
         // 5. Water Bodies (Lakes, reservoirs, sea)
         {
           "id": "tp_water",
@@ -151,13 +184,13 @@ class TrailPulseVectorThemes {
             ["in", "kind", "river", "canal", "stream", "ditch", "drain"]
           ],
           "paint": {
-            "line-color": "#5B9FD6",
+            "line-color": "#29B6F6",
             "line-width": [
               "interpolate", ["exponential", 1.5], ["zoom"],
-              6, 0.6,
-              10, 1.8,
-              14, 3.8,
-              18, 6.0
+              6, 0.8,
+              10, 2.0,
+              14, 4.0,
+              18, 6.5
             ]
           }
         },
@@ -173,73 +206,83 @@ class TrailPulseVectorThemes {
             "line-dasharray": [4, 3],
           }
         },
-        // 7b. Topographic Elevation Contours (20m, 50m, 100m)
-        {
-          "id": "tp_contours_20m",
-          "type": "line",
-          "source": "protomaps",
-          "source-layer": "contours",
-          "minzoom": 12,
-          "paint": {
-            "line-color": "#D7CCC8",
-            "line-width": 0.6,
-          }
-        },
-        {
-          "id": "tp_contours_50m",
-          "type": "line",
-          "source": "protomaps",
-          "source-layer": "contours",
-          "minzoom": 11,
-          "paint": {
-            "line-color": "#BCAAA4",
-            "line-width": 0.9,
-          }
-        },
-        {
-          "id": "tp_contours_100m",
-          "type": "line",
-          "source": "protomaps",
-          "source-layer": "contours",
-          "minzoom": 10,
-          "paint": {
-            "line-color": "#8D6E63",
-            "line-width": 1.3,
-          }
-        },
-        {
-          "id": "tp_contours_labels",
-          "type": "symbol",
-          "source": "protomaps",
-          "source-layer": "contours",
-          "minzoom": 12,
-          "filter": ["has", "ele"],
-          "layout": {
-            "text-field": ["concat", ["get", "ele"], "m"],
-            "text-size": 9,
-            "text-font": ["Noto Sans Regular"],
+        // 7b. Topographic Elevation Contours (20m, 50m, 100m from companion .contours.pmtiles)
+        if (hasContours) ...[
+          {
+            "id": "tp_contours_20m",
+            "type": "line",
+            "source": "contours",
+            "source-layer": "contours",
+            "minzoom": 11,
+            "filter": ["==", "nth", 20],
+            "paint": {
+              "line-color": "#8D6E63",
+              "line-width": 0.8,
+            }
           },
-          "paint": {
-            "text-color": "#6D4C41",
-            "text-halo-color": "#FFFFFF",
-            "text-halo-width": 1.2,
-          }
-        },
+          {
+            "id": "tp_contours_50m",
+            "type": "line",
+            "source": "contours",
+            "source-layer": "contours",
+            "minzoom": 10,
+            "filter": ["==", "nth", 50],
+            "paint": {
+              "line-color": "#6D4C41",
+              "line-width": 1.2,
+            }
+          },
+          {
+            "id": "tp_contours_100m",
+            "type": "line",
+            "source": "contours",
+            "source-layer": "contours",
+            "minzoom": 9,
+            "filter": ["==", "nth", 100],
+            "paint": {
+              "line-color": "#4E342E",
+              "line-width": 1.8,
+            }
+          },
+          {
+            "id": "tp_contours_labels",
+            "type": "symbol",
+            "source": "contours",
+            "source-layer": "contours",
+            "minzoom": 10,
+            "filter": [
+              "all",
+              ["has", "ele"],
+              ["in", "nth", 50, 100]
+            ],
+            "layout": {
+              "symbol-placement": "line",
+              "text-field": ["concat", ["get", "ele"], "m"],
+              "text-size": 10,
+              "text-font": ["Noto Sans Bold"],
+            },
+            "paint": {
+              "text-color": "#3E2723",
+              "text-halo-color": "#FFFFFF",
+              "text-halo-width": 2.0,
+            }
+          },
+        ],
         // 8. Railways
         {
           "id": "tp_roads_rail",
           "type": "line",
           "source": "protomaps",
           "source-layer": "roads",
-          "minzoom": 11,
-          "filter": ["==", "kind", "rail"],
+          "minzoom": 10,
+          "filter": ["any", ["==", "kind", "rail"], ["==", "kind_detail", "rail"]],
           "paint": {
-            "line-color": "#757575",
-            "line-width": 1.5,
-            "line-dasharray": [3, 3],
+            "line-color": "#616161",
+            "line-width": 1.6,
+            "line-dasharray": [4, 4],
           }
         },
-        // 9. Minor Roads Casing (Local streets, residential)
+        // 9. Minor Roads Casing (Local streets, residential, living streets, service)
         {
           "id": "tp_roads_minor_casing",
           "type": "line",
@@ -247,22 +290,22 @@ class TrailPulseVectorThemes {
           "source-layer": "roads",
           "minzoom": 10,
           "filter": [
-            "all",
+            "any",
             ["==", "kind", "minor_road"],
-            ["!in", "kind_detail", "service", "track", "path", "cycleway", "footway"]
+            ["in", "kind_detail", "residential", "living_street", "unclassified", "service", "minor", "alley", "crossing"]
           ],
           "paint": {
-            "line-color": "#CBD0C6",
+            "line-color": "#A6ADA1",
             "line-width": [
               "interpolate", ["exponential", 1.5], ["zoom"],
-              10, 1.6,
-              12, 2.8,
-              14, 4.8,
+              10, 1.8,
+              12, 3.2,
+              14, 5.2,
               18, 12.0
             ]
           }
         },
-        // 10. Minor Roads Core (Pure white streets)
+        // 10. Minor Roads Core (Crisp white streets with clear outline)
         {
           "id": "tp_roads_minor",
           "type": "line",
@@ -270,74 +313,120 @@ class TrailPulseVectorThemes {
           "source-layer": "roads",
           "minzoom": 10,
           "filter": [
-            "all",
+            "any",
             ["==", "kind", "minor_road"],
-            ["!in", "kind_detail", "service", "track", "path", "cycleway", "footway"]
+            ["in", "kind_detail", "residential", "living_street", "unclassified", "service", "minor", "alley", "crossing"]
           ],
           "paint": {
             "line-color": "#FFFFFF",
             "line-width": [
               "interpolate", ["exponential", 1.5], ["zoom"],
-              10, 0.8,
-              12, 1.8,
-              14, 3.5,
-              18, 9.0
+              10, 1.0,
+              12, 2.0,
+              14, 3.8,
+              18, 9.5
             ]
           }
         },
-        // 11. Major Roads Casing (Primary, Secondary, Tertiary)
+        // 10b. Medium Roads Casing (Secondary, Tertiary, DJ / DC regional routes)
+        {
+          "id": "tp_roads_medium_casing",
+          "type": "line",
+          "source": "protomaps",
+          "source-layer": "roads",
+          "filter": [
+            "any",
+            ["==", "kind", "medium_road"],
+            ["in", "kind_detail", "secondary", "tertiary", "secondary_link", "tertiary_link", "primary_link"]
+          ],
+          "paint": {
+            "line-color": "#D4C179",
+            "line-width": [
+              "interpolate", ["exponential", 1.5], ["zoom"],
+              7, 2.0,
+              10, 3.4,
+              12, 4.6,
+              14, 6.8,
+              18, 14.0
+            ]
+          }
+        },
+        // 10c. Medium Roads Core (Warm cream yellow)
+        {
+          "id": "tp_roads_medium",
+          "type": "line",
+          "source": "protomaps",
+          "source-layer": "roads",
+          "filter": [
+            "any",
+            ["==", "kind", "medium_road"],
+            ["in", "kind_detail", "secondary", "tertiary", "secondary_link", "tertiary_link", "primary_link"]
+          ],
+          "paint": {
+            "line-color": "#FFF9C4",
+            "line-width": [
+              "interpolate", ["exponential", 1.5], ["zoom"],
+              7, 1.2,
+              10, 2.2,
+              12, 3.0,
+              14, 5.0,
+              18, 11.0
+            ]
+          }
+        },
+        // 11. Major Roads Casing (DN / Primary / National routes)
         {
           "id": "tp_roads_major_casing",
           "type": "line",
           "source": "protomaps",
           "source-layer": "roads",
-          "filter": ["==", "kind", "major_road"],
+          "filter": ["any", ["==", "kind", "major_road"], ["in", "kind_detail", "trunk", "primary"]],
           "paint": {
-            "line-color": "#C4BC88",
+            "line-color": "#E09F3E",
             "line-width": [
               "interpolate", ["exponential", 1.5], ["zoom"],
-              6, 2.0,
-              10, 3.6,
-              12, 4.8,
-              14, 7.0,
+              6, 2.2,
+              10, 4.0,
+              12, 5.5,
+              14, 7.5,
               18, 16.0
             ]
           }
         },
-        // 12. Major Roads Core (Bright Yellow)
+        // 12. Major Roads Core (Vibrant Gold Yellow)
         {
           "id": "tp_roads_major",
           "type": "line",
           "source": "protomaps",
           "source-layer": "roads",
-          "filter": ["==", "kind", "major_road"],
+          "filter": ["any", ["==", "kind", "major_road"], ["in", "kind_detail", "trunk", "primary"]],
           "paint": {
-            "line-color": "#FFF275",
+            "line-color": "#FFEB3B",
             "line-width": [
               "interpolate", ["exponential", 1.5], ["zoom"],
-              6, 1.2,
-              10, 2.4,
-              12, 3.2,
-              14, 5.2,
+              6, 1.4,
+              10, 2.6,
+              12, 3.8,
+              14, 5.8,
               18, 13.0
             ]
           }
         },
-        // 13. Highways / Motorways Casing
+        // 13. Highways / Motorways Casing (Autostrăzi)
         {
           "id": "tp_roads_highway_casing",
           "type": "line",
           "source": "protomaps",
           "source-layer": "roads",
-          "filter": ["==", "kind", "highway"],
+          "filter": ["any", ["==", "kind", "highway"], ["in", "kind_detail", "motorway", "motorway_link"]],
           "paint": {
-            "line-color": "#CC7000",
+            "line-color": "#D84315",
             "line-width": [
               "interpolate", ["exponential", 1.5], ["zoom"],
-              5, 2.4,
-              8, 4.2,
-              12, 6.5,
-              14, 8.5,
+              5, 2.5,
+              8, 4.5,
+              12, 7.0,
+              14, 9.0,
               18, 18.0
             ]
           }
@@ -348,15 +437,15 @@ class TrailPulseVectorThemes {
           "type": "line",
           "source": "protomaps",
           "source-layer": "roads",
-          "filter": ["==", "kind", "highway"],
+          "filter": ["any", ["==", "kind", "highway"], ["in", "kind_detail", "motorway", "motorway_link"]],
           "paint": {
-            "line-color": "#FFA040",
+            "line-color": "#FF9800",
             "line-width": [
               "interpolate", ["exponential", 1.5], ["zoom"],
-              5, 1.4,
-              8, 2.6,
-              12, 4.4,
-              14, 6.5,
+              5, 1.5,
+              8, 2.8,
+              12, 5.0,
+              14, 7.0,
               18, 15.0
             ]
           }
@@ -367,39 +456,42 @@ class TrailPulseVectorThemes {
           "type": "line",
           "source": "protomaps",
           "source-layer": "roads",
-          "minzoom": 11,
-          "filter": ["==", "kind_detail", "track"],
+          "minzoom": 10,
+          "filter": ["any", ["==", "kind_detail", "track"], ["==", "kind", "track"]],
           "paint": {
-            "line-color": "#8D6E63",
+            "line-color": "#5D4037",
             "line-width": [
               "interpolate", ["linear"], ["zoom"],
-              11, 1.2,
-              14, 2.2,
-              18, 4.0
+              10, 1.2,
+              12, 2.0,
+              14, 3.0,
+              18, 4.5
             ],
-            "line-dasharray": [3, 2],
+            "line-dasharray": [4, 3],
           }
         },
-        // 16. Hiking Trails & Footpaths (Deep amber dashed)
+        // 16. Hiking Trails & Footpaths (Outdoor trail red-amber dashed)
         {
           "id": "tp_roads_path",
           "type": "line",
           "source": "protomaps",
           "source-layer": "roads",
-          "minzoom": 11,
+          "minzoom": 10,
           "filter": [
             "any",
-            ["in", "kind_detail", "path", "footway", "pedestrian"]
+            ["in", "kind_detail", "path", "footway", "pedestrian", "steps", "bridleway", "sidewalk"],
+            ["==", "kind", "path"]
           ],
           "paint": {
-            "line-color": "#E65100",
+            "line-color": "#D84315",
             "line-width": [
               "interpolate", ["linear"], ["zoom"],
-              11, 1.2,
-              14, 2.2,
-              18, 3.5
+              10, 1.3,
+              12, 2.0,
+              14, 3.0,
+              18, 4.5
             ],
-            "line-dasharray": [2, 2],
+            "line-dasharray": [3, 2],
           }
         },
         // 17. Cycleways & Bike Trails (Neon Green)
@@ -408,14 +500,14 @@ class TrailPulseVectorThemes {
           "type": "line",
           "source": "protomaps",
           "source-layer": "roads",
-          "minzoom": 10,
-          "filter": ["==", "kind_detail", "cycleway"],
+          "minzoom": 9,
+          "filter": ["any", ["==", "kind_detail", "cycleway"], ["==", "kind", "cycleway"]],
           "paint": {
             "line-color": "#00C853",
             "line-width": [
               "interpolate", ["exponential", 1.5], ["zoom"],
-              10, 1.6,
-              12, 2.6,
+              9, 1.5,
+              12, 2.8,
               14, 4.2,
               18, 6.5
             ]
@@ -558,14 +650,19 @@ class TrailPulseVectorThemes {
     };
   }
 
-  static Map<String, dynamic> _buildTacticalDarkThemeData() {
+  static Map<String, dynamic> _buildTacticalDarkThemeData({bool hasContours = false}) {
     return {
       "version": 8,
       "sources": {
         "protomaps": {
           "type": "vector",
           "attribution": "Protomaps © OpenStreetMap contributors",
-        }
+        },
+        if (hasContours)
+          "contours": {
+            "type": "vector",
+            "attribution": "Topographic Elevation Contours",
+          }
       },
       "layers": [
         {
@@ -624,27 +721,73 @@ class TrailPulseVectorThemes {
           ],
           "paint": {"fill-color": "#143026", "fill-opacity": 0.8}
         },
-        {
-          "id": "tp_dark_contours_100m",
-          "type": "line",
-          "source": "protomaps",
-          "source-layer": "contours",
-          "minzoom": 10,
-          "paint": {
-            "line-color": "#475569",
-            "line-width": 1.0
-          }
-        },
+        if (hasContours) ...[
+          {
+            "id": "tp_dark_contours_20m",
+            "type": "line",
+            "source": "contours",
+            "source-layer": "contours",
+            "minzoom": 11,
+            "filter": ["==", "nth", 20],
+            "paint": {
+              "line-color": "#334155",
+              "line-width": 0.8
+            }
+          },
+          {
+            "id": "tp_dark_contours_50m",
+            "type": "line",
+            "source": "contours",
+            "source-layer": "contours",
+            "minzoom": 10,
+            "filter": ["==", "nth", 50],
+            "paint": {
+              "line-color": "#475569",
+              "line-width": 1.1
+            }
+          },
+          {
+            "id": "tp_dark_contours_100m",
+            "type": "line",
+            "source": "contours",
+            "source-layer": "contours",
+            "minzoom": 9,
+            "filter": ["==", "nth", 100],
+            "paint": {
+              "line-color": "#64748B",
+              "line-width": 1.6
+            }
+          },
+        ],
         {
           "id": "tp_dark_roads_minor",
           "type": "line",
           "source": "protomaps",
           "source-layer": "roads",
           "minzoom": 10,
-          "filter": ["==", "kind", "minor_road"],
+          "filter": [
+            "any",
+            ["==", "kind", "minor_road"],
+            ["in", "kind_detail", "residential", "living_street", "unclassified", "service", "minor"]
+          ],
           "paint": {
-            "line-color": "#8FA3BF",
+            "line-color": "#64748B",
             "line-width": 1.5,
+          }
+        },
+        {
+          "id": "tp_dark_roads_medium",
+          "type": "line",
+          "source": "protomaps",
+          "source-layer": "roads",
+          "filter": [
+            "any",
+            ["==", "kind", "medium_road"],
+            ["in", "kind_detail", "secondary", "tertiary"]
+          ],
+          "paint": {
+            "line-color": "#E2E8F0",
+            "line-width": 2.2,
           }
         },
         {
@@ -652,10 +795,10 @@ class TrailPulseVectorThemes {
           "type": "line",
           "source": "protomaps",
           "source-layer": "roads",
-          "filter": ["==", "kind", "major_road"],
+          "filter": ["any", ["==", "kind", "major_road"], ["in", "kind_detail", "trunk", "primary"]],
           "paint": {
             "line-color": "#FBBF24",
-            "line-width": 2.5,
+            "line-width": 2.8,
           }
         },
         {
@@ -663,10 +806,52 @@ class TrailPulseVectorThemes {
           "type": "line",
           "source": "protomaps",
           "source-layer": "roads",
-          "filter": ["==", "kind", "highway"],
+          "filter": ["any", ["==", "kind", "highway"], ["in", "kind_detail", "motorway"]],
           "paint": {
             "line-color": "#F97316",
-            "line-width": 3.5,
+            "line-width": 3.8,
+          }
+        },
+        {
+          "id": "tp_dark_roads_track",
+          "type": "line",
+          "source": "protomaps",
+          "source-layer": "roads",
+          "minzoom": 10,
+          "filter": ["any", ["==", "kind_detail", "track"], ["==", "kind", "track"]],
+          "paint": {
+            "line-color": "#78716C",
+            "line-width": 1.5,
+            "line-dasharray": [4, 3],
+          }
+        },
+        {
+          "id": "tp_dark_roads_path",
+          "type": "line",
+          "source": "protomaps",
+          "source-layer": "roads",
+          "minzoom": 10,
+          "filter": [
+            "any",
+            ["in", "kind_detail", "path", "footway", "pedestrian", "steps"],
+            ["==", "kind", "path"]
+          ],
+          "paint": {
+            "line-color": "#FB7185",
+            "line-width": 1.6,
+            "line-dasharray": [3, 2],
+          }
+        },
+        {
+          "id": "tp_dark_roads_cycleway",
+          "type": "line",
+          "source": "protomaps",
+          "source-layer": "roads",
+          "minzoom": 9,
+          "filter": ["any", ["==", "kind_detail", "cycleway"], ["==", "kind", "cycleway"]],
+          "paint": {
+            "line-color": "#10B981",
+            "line-width": 2.0,
           }
         },
         {

@@ -19,6 +19,8 @@ class OfflineMapRegion {
   final int downloadedBytes;
   final int totalBytes;
   final String? localPmtilesPath;
+  final String? localContoursPmtilesPath;
+  final bool isContoursReady;
   final String? localRoutingGraphPath;
   final bool isRoutingGraphReady;
   final String downloadUrl;
@@ -45,6 +47,8 @@ class OfflineMapRegion {
     this.downloadedBytes = 0,
     this.totalBytes = 0,
     this.localPmtilesPath,
+    this.localContoursPmtilesPath,
+    this.isContoursReady = false,
     this.localRoutingGraphPath,
     this.isRoutingGraphReady = false,
     this.downloadUrl = '',
@@ -74,6 +78,8 @@ class OfflineMapRegion {
     int? downloadedBytes,
     int? totalBytes,
     String? localPmtilesPath,
+    String? localContoursPmtilesPath,
+    bool? isContoursReady,
     String? localRoutingGraphPath,
     bool? isRoutingGraphReady,
     String? downloadUrl,
@@ -98,6 +104,8 @@ class OfflineMapRegion {
       downloadedBytes: downloadedBytes ?? this.downloadedBytes,
       totalBytes: totalBytes ?? this.totalBytes,
       localPmtilesPath: localPmtilesPath ?? this.localPmtilesPath,
+      localContoursPmtilesPath: localContoursPmtilesPath ?? this.localContoursPmtilesPath,
+      isContoursReady: isContoursReady ?? this.isContoursReady,
       localRoutingGraphPath: localRoutingGraphPath ?? this.localRoutingGraphPath,
       isRoutingGraphReady: isRoutingGraphReady ?? this.isRoutingGraphReady,
       downloadUrl: downloadUrl ?? this.downloadUrl,
@@ -115,6 +123,8 @@ class OfflineMapRegion {
       'countryId': countryId,
       'state': state.name,
       'localPmtilesPath': localPmtilesPath,
+      'localContoursPmtilesPath': localContoursPmtilesPath,
+      'isContoursReady': isContoursReady,
       'localRoutingGraphPath': localRoutingGraphPath,
       'isRoutingGraphReady': isRoutingGraphReady,
       'sizeMb': sizeMb,

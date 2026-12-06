@@ -1,5 +1,8 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'package:latlong2/latlong.dart';
 import 'routing_engine.dart';
 
@@ -276,16 +279,63 @@ class OfflineRoutingGraph {
   static const Distance _distCalc = Distance();
 
   // Spatial grid index (0.01 deg ~ 1.1km buckets) for fast O(1) nearest-node snapping
-  final Map<String, List<int>> _spatialGrid = {};
+  // Packed 64-bit integer key: (y.toUnsigned(32) << 32) | x.toUnsigned(32)
+  final Map<int, List<int>> _spatialGrid = {};
   static const double _gridSize = 0.01;
 
+  // Cached map of nodeId -> component size (number of connected nodes)
+  Map<int, int>? _nodeComponentSizes;
+
+  static int _gridKey(int x, int y) {
+    return ((y + 100000) * 1000000) + (x + 100000);
+  }
+
+  void _ensureComponentSizes() {
+    if (_nodeComponentSizes != null) return;
+    final compSizes = <int, int>{};
+    final visited = <int>{};
+
+    for (final startId in nodes.keys) {
+      if (visited.contains(startId)) continue;
+      final componentNodes = <int>[];
+      final queue = <int>[startId];
+      visited.add(startId);
+
+      while (queue.isNotEmpty) {
+        final curr = queue.removeLast();
+        componentNodes.add(curr);
+
+        final neighbors = adjacency[curr];
+        if (neighbors != null) {
+          for (final edge in neighbors) {
+            final next = edge.targetId;
+            if (visited.add(next)) {
+              queue.add(next);
+            }
+          }
+        }
+      }
+
+      final size = componentNodes.length;
+      for (final id in componentNodes) {
+        compSizes[id] = size;
+      }
+    }
+
+    _nodeComponentSizes = compSizes;
+  }
+
   void addNode(RoutingNode node) {
+    _nodeComponentSizes = null;
     nodes[node.id] = node;
-    final gridKey = _getGridKey(node.lat, node.lon);
-    _spatialGrid.putIfAbsent(gridKey, () => []).add(node.id);
+    final x = (node.lon / _gridSize).floor();
+    final y = (node.lat / _gridSize).floor();
+    final key = _gridKey(x, y);
+    _spatialGrid.putIfAbsent(key, () => []).add(node.id);
   }
 
   void addEdge(RoutingEdge edge) {
+    _nodeComponentSizes = null;
     adjacency.putIfAbsent(edge.sourceId, () => []).add(edge);
     if (!edge.isOneWay) {
       // Add reverse edge
@@ -304,56 +354,84 @@ class OfflineRoutingGraph {
     }
   }
 
-  String _getGridKey(double lat, double lon) {
-    final x = (lon / _gridSize).floor();
-    final y = (lat / _gridSize).floor();
-    return '$x:$y';
-  }
-
   /// Snaps a GPS point to the nearest road network node in the graph
-  RoutingNode? findNearestNode(LatLng point, {double maxDistanceMeters = 5000}) {
+  /// using bounded concentric ring expansion without full-graph scanning.
+  ///
+  /// If [minComponentSize] > 1, prefers nodes belonging to a connected
+  /// road network of at least [minComponentSize] nodes to avoid snapping
+  /// to isolated dead-end fragments (e.g. private driveways, cut footways).
+  RoutingNode? findNearestNode(
+    LatLng point, {
+    double maxDistanceMeters = 5000,
+    int minComponentSize = 50,
+  }) {
     if (nodes.isEmpty) return null;
+
+    if (minComponentSize > 1) {
+      _ensureComponentSizes();
+    }
 
     final startX = (point.longitude / _gridSize).floor();
     final startY = (point.latitude / _gridSize).floor();
 
-    RoutingNode? bestNode;
-    double bestDist = double.infinity;
+    // 1 grid cell ~ 780m - 1110m. Calculate max ring search bounds.
+    final maxRing = (maxDistanceMeters / 700.0).ceil();
 
-    // Search 5x5 surrounding grid cells first (~5.5km radius)
-    for (int dx = -2; dx <= 2; dx++) {
-      for (int dy = -2; dy <= 2; dy++) {
-        final key = '${startX + dx}:${startY + dy}';
-        final nodeIds = _spatialGrid[key];
-        if (nodeIds != null) {
-          for (final id in nodeIds) {
-            final node = nodes[id];
-            if (node != null) {
-              final d = _distCalc.as(LengthUnit.Meter, point, node.toLatLng);
-              if (d < bestDist) {
-                bestDist = d;
-                bestNode = node;
+    RoutingNode? bestConnectedNode;
+    double bestConnectedDist = double.infinity;
+
+    RoutingNode? bestAnyNode;
+    double bestAnyDist = double.infinity;
+
+    for (int ring = 0; ring <= maxRing; ring++) {
+      for (int dx = -ring; dx <= ring; dx++) {
+        for (int dy = -ring; dy <= ring; dy++) {
+          if (ring > 0 && dx.abs() != ring && dy.abs() != ring) {
+            continue; // interior already visited in previous rings
+          }
+          final key = _gridKey(startX + dx, startY + dy);
+          final nodeIds = _spatialGrid[key];
+          if (nodeIds != null) {
+            for (final id in nodeIds) {
+              final node = nodes[id];
+              if (node != null) {
+                final d = _distCalc.as(LengthUnit.Meter, point, node.toLatLng);
+                if (d < bestAnyDist) {
+                  bestAnyDist = d;
+                  bestAnyNode = node;
+                }
+
+                if (minComponentSize > 1) {
+                  final compSize = _nodeComponentSizes?[id] ?? 1;
+                  if (compSize >= minComponentSize && d < bestConnectedDist) {
+                    bestConnectedDist = d;
+                    bestConnectedNode = node;
+                  }
+                }
               }
             }
           }
         }
       }
-    }
 
-    if (bestNode != null && bestDist <= maxDistanceMeters) {
-      return bestNode;
-    }
-
-    // Exhaustive fallback if not found in grid
-    for (final node in nodes.values) {
-      final d = _distCalc.as(LengthUnit.Meter, point, node.toLatLng);
-      if (d < bestDist) {
-        bestDist = d;
-        bestNode = node;
+      // If we found a well-connected node and its distance is within the ring boundary, stop early
+      if (bestConnectedNode != null && bestConnectedDist <= (ring * 700.0)) {
+        break;
+      }
+      if (minComponentSize <= 1 && bestAnyNode != null && bestAnyDist <= (ring * 700.0)) {
+        break;
       }
     }
 
-    return bestDist <= maxDistanceMeters ? bestNode : null;
+    if (bestConnectedNode != null && bestConnectedDist <= maxDistanceMeters) {
+      return bestConnectedNode;
+    }
+
+    if (bestAnyNode != null && bestAnyDist <= maxDistanceMeters) {
+      return bestAnyNode;
+    }
+
+    return null;
   }
 
   /// Finds the optimal path between startNodeId and targetNodeId using fast binary-heap A*
@@ -361,7 +439,7 @@ class OfflineRoutingGraph {
     required int startNodeId,
     required int targetNodeId,
     required OutdoorRoutingProfile profile,
-    int maxIterations = 200000,
+    int? maxIterations,
   }) {
     if (!nodes.containsKey(startNodeId) || !nodes.containsKey(targetNodeId)) {
       return null;
@@ -371,6 +449,7 @@ class OfflineRoutingGraph {
       return [];
     }
 
+    final limit = maxIterations ?? math.max(200000, nodes.length * 4);
     final targetNode = nodes[targetNodeId]!;
     final heap = _AStarMinHeap();
     final cameFromEdge = <int, RoutingEdge>{};
@@ -381,7 +460,7 @@ class OfflineRoutingGraph {
     heap.push(startNodeId, h0);
 
     int iterations = 0;
-    while (heap.isNotEmpty && iterations < maxIterations) {
+    while (heap.isNotEmpty && iterations < limit) {
       iterations++;
       final top = heap.pop();
       final current = top.nodeId;
@@ -431,7 +510,219 @@ class OfflineRoutingGraph {
     return _distCalc.as(LengthUnit.Meter, a.toLatLng, b.toLatLng);
   }
 
-  /// Serializes graph to compact JSON
+  /// Serializes graph to high-performance compact binary format
+  Uint8List toBinaryBytes() {
+    final builder = BytesBuilder(copy: false);
+
+    // Header: 14 bytes
+    // Magic: 'TPRG' (0x54, 0x50, 0x52, 0x47)
+    // Version: uint16 = 2
+    // nodeCount: uint32
+    // edgeCount: uint32
+    final headerData = ByteData(14);
+    headerData.setUint8(0, 0x54);
+    headerData.setUint8(1, 0x50);
+    headerData.setUint8(2, 0x52);
+    headerData.setUint8(3, 0x47);
+    headerData.setUint16(4, 2, Endian.little);
+    headerData.setUint32(6, nodes.length, Endian.little);
+
+    // Collect unique edges (deduplicated bidirectional representation)
+    final uniqueEdges = <RoutingEdge>[];
+    final visitedEdges = <String>{};
+    for (final edges in adjacency.values) {
+      for (final edge in edges) {
+        final key = edge.isOneWay
+            ? '${edge.sourceId}->${edge.targetId}'
+            : '${math.min(edge.sourceId, edge.targetId)}<->${math.max(edge.sourceId, edge.targetId)}';
+        if (!visitedEdges.contains(key)) {
+          visitedEdges.add(key);
+          uniqueEdges.add(edge);
+        }
+      }
+    }
+
+    headerData.setUint32(10, uniqueEdges.length, Endian.little);
+    builder.add(headerData.buffer.asUint8List());
+
+    // Write nodes: 24 bytes per node
+    final nodesBytes = ByteData(nodes.length * 24);
+    int nodeOffset = 0;
+    for (final node in nodes.values) {
+      nodesBytes.setInt32(nodeOffset, node.id, Endian.little);
+      nodesBytes.setFloat64(nodeOffset + 4, node.lat, Endian.little);
+      nodesBytes.setFloat64(nodeOffset + 12, node.lon, Endian.little);
+      nodesBytes.setFloat32(nodeOffset + 20, node.elevationM ?? double.nan, Endian.little);
+      nodeOffset += 24;
+    }
+    builder.add(nodesBytes.buffer.asUint8List());
+
+    // Write edges
+    for (final edge in uniqueEdges) {
+      final nameBytes = edge.name != null ? utf8.encode(edge.name!) : null;
+      final geom = edge.geometry;
+      final hasName = nameBytes != null && nameBytes.isNotEmpty;
+      final hasGeom = geom != null && geom.isNotEmpty;
+
+      int flags = 0;
+      if (edge.isOneWay) flags |= 1;
+      if (hasName) flags |= 2;
+      if (hasGeom) flags |= 4;
+
+      final fixedEdge = ByteData(14);
+      fixedEdge.setInt32(0, edge.sourceId, Endian.little);
+      fixedEdge.setInt32(4, edge.targetId, Endian.little);
+      fixedEdge.setFloat32(8, edge.distanceMeters, Endian.little);
+      fixedEdge.setUint8(12, edge.roadType.index);
+      fixedEdge.setUint8(13, flags);
+      builder.add(fixedEdge.buffer.asUint8List());
+
+      if (hasName) {
+        final nameLenData = ByteData(2);
+        nameLenData.setUint16(0, nameBytes.length, Endian.little);
+        builder.add(nameLenData.buffer.asUint8List());
+        builder.add(nameBytes);
+      }
+
+      if (hasGeom) {
+        final geomHeader = ByteData(2);
+        geomHeader.setUint16(0, geom.length, Endian.little);
+        builder.add(geomHeader.buffer.asUint8List());
+
+        final geomPoints = ByteData(geom.length * 16);
+        int pOffset = 0;
+        for (final pt in geom) {
+          geomPoints.setFloat64(pOffset, pt.latitude, Endian.little);
+          geomPoints.setFloat64(pOffset + 8, pt.longitude, Endian.little);
+          pOffset += 16;
+        }
+        builder.add(geomPoints.buffer.asUint8List());
+      }
+    }
+
+    return builder.takeBytes();
+  }
+
+  /// Deserializes graph from binary bytes
+  static OfflineRoutingGraph fromBinaryBytes(Uint8List bytes) {
+    final graph = OfflineRoutingGraph();
+    final byteData = ByteData.sublistView(bytes);
+
+    if (bytes.length < 14) {
+      throw const FormatException('Corrupt binary routing graph: file too short');
+    }
+
+    // Verify magic 'TPRG'
+    if (byteData.getUint8(0) != 0x54 ||
+        byteData.getUint8(1) != 0x50 ||
+        byteData.getUint8(2) != 0x52 ||
+        byteData.getUint8(3) != 0x47) {
+      throw const FormatException('Invalid magic header for binary routing graph');
+    }
+
+    final version = byteData.getUint16(4, Endian.little);
+    if (version != 2) {
+      throw FormatException('Unsupported binary routing graph version: $version');
+    }
+
+    final nodeCount = byteData.getUint32(6, Endian.little);
+    final edgeCount = byteData.getUint32(10, Endian.little);
+
+    int offset = 14;
+
+    // Read nodes
+    for (int i = 0; i < nodeCount; i++) {
+      final id = byteData.getInt32(offset, Endian.little);
+      final lat = byteData.getFloat64(offset + 4, Endian.little);
+      final lon = byteData.getFloat64(offset + 12, Endian.little);
+      final rawEle = byteData.getFloat32(offset + 20, Endian.little);
+      final ele = rawEle.isNaN ? null : rawEle.toDouble();
+      offset += 24;
+
+      graph.addNode(RoutingNode(id: id, lat: lat, lon: lon, elevationM: ele));
+    }
+
+    // Read edges
+    for (int i = 0; i < edgeCount; i++) {
+      final sourceId = byteData.getInt32(offset, Endian.little);
+      final targetId = byteData.getInt32(offset + 4, Endian.little);
+      final distanceMeters = byteData.getFloat32(offset + 8, Endian.little);
+      final roadTypeIndex = byteData.getUint8(offset + 12);
+      final flags = byteData.getUint8(offset + 13);
+      offset += 14;
+
+      final isOneWay = (flags & 1) != 0;
+      final hasName = (flags & 2) != 0;
+      final hasGeom = (flags & 4) != 0;
+
+      String? name;
+      if (hasName) {
+        final nameLen = byteData.getUint16(offset, Endian.little);
+        offset += 2;
+        name = utf8.decode(bytes.sublist(offset, offset + nameLen));
+        offset += nameLen;
+      }
+
+      List<LatLng>? geometry;
+      if (hasGeom) {
+        final pointCount = byteData.getUint16(offset, Endian.little);
+        offset += 2;
+        geometry = <LatLng>[];
+        for (int p = 0; p < pointCount; p++) {
+          final pLat = byteData.getFloat64(offset, Endian.little);
+          final pLon = byteData.getFloat64(offset + 8, Endian.little);
+          offset += 16;
+          geometry.add(LatLng(pLat, pLon));
+        }
+      }
+
+      final roadType = (roadTypeIndex < RoadType.values.length)
+          ? RoadType.values[roadTypeIndex]
+          : RoadType.unknown;
+
+      graph.addEdge(RoutingEdge(
+        sourceId: sourceId,
+        targetId: targetId,
+        distanceMeters: distanceMeters.toDouble(),
+        roadType: roadType,
+        name: name,
+        isOneWay: isOneWay,
+        geometry: geometry,
+      ));
+    }
+
+    return graph;
+  }
+
+  /// Loads an [OfflineRoutingGraph] from disk inside a background isolate.
+  /// Automatically detects and supports binary or legacy JSON formats.
+  static Future<OfflineRoutingGraph> loadFromFile(File file) async {
+    final path = file.path;
+    return await Isolate.run(() => _loadFromFileSync(path));
+  }
+
+  static OfflineRoutingGraph _loadFromFileSync(String path) {
+    final file = File(path);
+    if (!file.existsSync()) {
+      throw FileSystemException('Routing graph file does not exist', path);
+    }
+
+    final bytes = file.readAsBytesSync();
+    if (bytes.isEmpty) {
+      throw FormatException('Routing graph file is empty: $path');
+    }
+
+    // Legacy JSON detection: starts with '{' (0x7B)
+    if (bytes[0] == 0x7B) {
+      final jsonStr = utf8.decode(bytes);
+      return OfflineRoutingGraph.fromJsonString(jsonStr);
+    }
+
+    // Binary format loader
+    return OfflineRoutingGraph.fromBinaryBytes(bytes);
+  }
+
+  /// Serializes graph to compact JSON (legacy format)
   String toJsonString() {
     final data = {
       'nodes': nodes.values.map((n) => n.toJson()).toList(),
@@ -456,7 +747,7 @@ class OfflineRoutingGraph {
     return jsonEncode(data);
   }
 
-  /// Deserializes graph from JSON string
+  /// Deserializes graph from JSON string (legacy format)
   static OfflineRoutingGraph fromJsonString(String jsonString) {
     final graph = OfflineRoutingGraph();
     final data = jsonDecode(jsonString) as Map<String, dynamic>;

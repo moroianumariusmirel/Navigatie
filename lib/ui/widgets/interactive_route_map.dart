@@ -98,22 +98,25 @@ class _InteractiveRouteMapState extends State<InteractiveRouteMap> {
 
               // Tactical Route Polyline (Double Layer: Outer Glow + Solid Core)
               if (widget.route.coordinates.isNotEmpty) ...[
-                PolylineLayer(
-                  polylines: [
-                    // Outer neon glow
-                    Polyline(
-                      points: widget.route.coordinates,
-                      strokeWidth: 8.0,
-                      color: primaryTheme.withOpacity(0.35),
-                    ),
-                    // Core polyline
-                    Polyline(
-                      points: widget.route.coordinates,
-                      strokeWidth: 4.0,
-                      color: primaryTheme,
-                    ),
-                  ],
-                ),
+                Builder(builder: (context) {
+                  final routeColor = widget.route.isGpxRoute ? AppColors.gpxRoute : primaryTheme;
+                  return PolylineLayer(
+                    polylines: [
+                      // Outer neon glow
+                      Polyline(
+                        points: widget.route.coordinates,
+                        strokeWidth: 8.0,
+                        color: routeColor.withOpacity(0.35),
+                      ),
+                      // Core polyline
+                      Polyline(
+                        points: widget.route.coordinates,
+                        strokeWidth: 4.0,
+                        color: routeColor,
+                      ),
+                    ],
+                  );
+                }),
               ],
 
               // Waypoint & Terminal Markers

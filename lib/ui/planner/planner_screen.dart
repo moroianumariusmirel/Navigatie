@@ -30,13 +30,17 @@ class _PlannerScreenState extends State<PlannerScreen> {
   bool _hasAutoCentered = false;
   bool _hasDismissedLoadedRoute = false;
   LatLng? _userPannedCenter;
+  int _calculationRequestId = 0;
 
   void _onMapTap(TapPosition tapPosition, LatLng point) {
     bool shouldRecalculate = false;
     setState(() {
-      _hasDismissedLoadedRoute = false;
+      // Dismiss any preloaded/fallback route as soon as the user starts plotting on the map
+      _hasDismissedLoadedRoute = true;
+      _errorMessage = null;
       if (_plannedPoints.isEmpty) {
-        // Point 1: Start Point (A)
+        // Point 1: Start Point (A) -> Clear any previous custom/GPX route
+        _customRoute = null;
         _plannedPoints.add(point);
       } else if (_plannedPoints.length == 1) {
         // Point 2: Arrival Point (B) -> Trigger route calculation
@@ -55,14 +59,18 @@ class _PlannerScreenState extends State<PlannerScreen> {
   }
 
   Future<void> _recalculateRoute([ActivityType? overrideActivity]) async {
+    final int requestId = ++_calculationRequestId;
     if (_plannedPoints.length < 2) {
       setState(() {
         _customRoute = null;
+        _isCalculating = false;
       });
       return;
     }
 
+    final String? previousCustomName = _customRoute?.name;
     setState(() {
+      _customRoute = null;
       _isCalculating = true;
       _errorMessage = null;
     });
@@ -70,7 +78,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
     try {
       final telemetry = Provider.of<TelemetryService>(context, listen: false);
       final activity = overrideActivity ?? telemetry.activityType;
-      final routeName = _customRoute?.name ??
+      final routeName = previousCustomName ??
           (activity == ActivityType.cycling
               ? 'Custom Cycling Route'
               : 'Custom Hiking Ridge Trail');
@@ -81,44 +89,55 @@ class _PlannerScreenState extends State<PlannerScreen> {
         customName: routeName,
       );
 
-      if (mounted) {
-        setState(() {
-          _customRoute = route;
-          _isCalculating = false;
-        });
+      if (!mounted || requestId != _calculationRequestId || _plannedPoints.length < 2) {
+        return;
+      }
 
-        // Fit camera to newly calculated route
-        if (route.coordinates.isNotEmpty) {
-          _fitRouteBounds(route.coordinates);
-        }
+      setState(() {
+        _customRoute = route;
+        _isCalculating = false;
+      });
+
+      // Fit camera to newly calculated route
+      if (route.coordinates.isNotEmpty) {
+        _fitRouteBounds(route.coordinates);
       }
     } catch (e) {
-      if (mounted) {
-        String msg = e.toString();
-        if (msg.startsWith('Bad state: ')) {
-          msg = msg.substring('Bad state: '.length);
-        } else if (msg.startsWith('Exception: ')) {
-          msg = msg.substring('Exception: '.length);
-        }
-        setState(() {
-          _errorMessage = msg;
-          _isCalculating = false;
-        });
+      if (!mounted || requestId != _calculationRequestId) {
+        return;
       }
+      String msg = e.toString();
+      if (msg.startsWith('Bad state: ')) {
+        msg = msg.substring('Bad state: '.length);
+      } else if (msg.startsWith('Exception: ')) {
+        msg = msg.substring('Exception: '.length);
+      }
+      setState(() {
+        _customRoute = null;
+        _errorMessage = msg;
+        _isCalculating = false;
+      });
     }
   }
 
   void _removePoint(int index) {
+    if (index < 0 || index >= _plannedPoints.length) return;
+    bool shouldRecalc = false;
     setState(() {
-      if (index >= 0 && index < _plannedPoints.length) {
-        _plannedPoints.removeAt(index);
-        if (_plannedPoints.length < 2) {
-          _customRoute = null;
-        } else {
-          _recalculateRoute();
-        }
+      _hasDismissedLoadedRoute = true;
+      _errorMessage = null;
+      _plannedPoints.removeAt(index);
+      if (_plannedPoints.length < 2) {
+        _calculationRequestId++;
+        _customRoute = null;
+        _isCalculating = false;
+      } else {
+        shouldRecalc = true;
       }
     });
+    if (shouldRecalc) {
+      _recalculateRoute();
+    }
   }
 
   void _undoLastPoint() {
@@ -129,8 +148,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
 
   void _resetPlannerMapRoute() {
     setState(() {
+      _calculationRequestId++;
       _plannedPoints.clear();
       _customRoute = null;
+      _isCalculating = false;
       _hasDismissedLoadedRoute = true;
       _errorMessage = null;
     });
@@ -153,13 +174,29 @@ class _PlannerScreenState extends State<PlannerScreen> {
           ..addAll(reversed);
       });
       _recalculateRoute();
+    } else if (_customRoute != null && _customRoute!.coordinates.length >= 2) {
+      setState(() {
+        final reversedCoords = _customRoute!.coordinates.reversed.toList();
+        _customRoute = _customRoute!.copyWith(
+          coordinates: reversedCoords,
+          waypoints: _customRoute!.waypoints.reversed.toList(),
+        );
+      });
     }
   }
 
   void _fitRouteBounds(List<LatLng> coords) {
     if (coords.isEmpty) return;
     try {
+      if (coords.length == 1) {
+        _mapController.move(coords.first, 15.0);
+        return;
+      }
       final bounds = LatLngBounds.fromPoints(coords);
+      if (bounds.north == bounds.south && bounds.east == bounds.west) {
+        _mapController.move(coords.first, 15.0);
+        return;
+      }
       _mapController.fitCamera(
         CameraFit.bounds(
           bounds: bounds,
@@ -334,29 +371,28 @@ class _PlannerScreenState extends State<PlannerScreen> {
     }
 
     final defaultOfflineCenter = OfflineDownloadService().defaultOfflineCenter;
-    final fallbackRoute = _hasDismissedLoadedRoute ? null : telemetry.activeRoute;
-    final displayRoute = _hasDismissedLoadedRoute
+    final bool isPlottingCustom = _plannedPoints.isNotEmpty;
+    final fallbackRoute = (_hasDismissedLoadedRoute || isPlottingCustom) ? null : telemetry.activeRoute;
+    final displayRoute = (_hasDismissedLoadedRoute && _customRoute == null)
         ? null
         : (_customRoute ??
-            fallbackRoute ??
-            (defaultOfflineCenter != null
+            (isPlottingCustom
                 ? null
-                : (isCycling ? RouteModel.sampleSchauinsland() : RouteModel.sampleFeldbergHike())));
+                : (fallbackRoute ??
+                    (defaultOfflineCenter != null
+                        ? null
+                        : (isCycling ? RouteModel.sampleSchauinsland() : RouteModel.sampleFeldbergHike())))));
 
-    final coordinates = _customRoute != null
-        ? _customRoute!.coordinates
-        : (_plannedPoints.length >= 2
-            ? _plannedPoints
-            : (!_hasDismissedLoadedRoute && telemetry.activeRoute != null
-                ? telemetry.activeRoute!.coordinates
-                : (displayRoute != null ? displayRoute.coordinates : const <LatLng>[])));
+    final coordinates = displayRoute != null ? displayRoute.coordinates : const <LatLng>[];
 
-    final bool hasLoadedRoute = !_hasDismissedLoadedRoute &&
-        (_customRoute != null || _plannedPoints.isNotEmpty || coordinates.isNotEmpty || (displayRoute != null && displayRoute.coordinates.isNotEmpty));
+    final bool hasLoadedRoute = displayRoute != null && displayRoute.coordinates.isNotEmpty;
+    final bool canResetPlanner = hasLoadedRoute || _plannedPoints.isNotEmpty || _errorMessage != null;
 
     final initialCenter = coordinates.isNotEmpty
         ? coordinates.first
-        : (userGps ?? (defaultOfflineCenter ?? const LatLng(45.5, 25.5)));
+        : (_plannedPoints.isNotEmpty
+            ? _plannedPoints.first
+            : (userGps ?? (defaultOfflineCenter ?? const LatLng(45.5, 25.5))));
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -393,7 +429,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
           ],
         ),
         actions: [
-          if (hasLoadedRoute)
+          if (canResetPlanner)
             IconButton(
               icon: const Icon(Icons.restart_alt, color: AppColors.error),
               tooltip: 'Reset map route',
@@ -435,21 +471,27 @@ class _PlannerScreenState extends State<PlannerScreen> {
                 ),
 
                 // Route Polyline (Double Layer: Outer Glow + Solid Core)
-                if (coordinates.isNotEmpty)
-                  PolylineLayer(
-                    polylines: [
-                      Polyline(
-                        points: coordinates,
-                        strokeWidth: 8.0,
-                        color: primaryTheme.withOpacity(0.35),
-                      ),
-                      Polyline(
-                        points: coordinates,
-                        strokeWidth: 4.0,
-                        color: primaryTheme,
-                      ),
-                    ],
-                  ),
+                if (coordinates.isNotEmpty) ...[
+                  Builder(builder: (context) {
+                    final bool isGpx = displayRoute?.isGpxRoute ?? false;
+                    final routeColor = isGpx ? AppColors.gpxRoute : primaryTheme;
+
+                    return PolylineLayer(
+                      polylines: [
+                        Polyline(
+                          points: coordinates,
+                          strokeWidth: 8.0,
+                          color: routeColor.withOpacity(0.35),
+                        ),
+                        Polyline(
+                          points: coordinates,
+                          strokeWidth: 4.0,
+                          color: routeColor,
+                        ),
+                      ],
+                    );
+                  }),
+                ],
 
                 // Waypoint / Stop Markers and Live User Beacon
                 MarkerLayer(
@@ -469,7 +511,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                _ActivityToggle(
+                ActivityToggle(
                   currentActivity: telemetry.activityType,
                   onChanged: (type) {
                     telemetry.setActivityType(type);
@@ -481,19 +523,22 @@ class _PlannerScreenState extends State<PlannerScreen> {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (hasLoadedRoute) ...[
+                    if (canResetPlanner) ...[
                       _ResetRouteButton(
                         onTap: _resetPlannerMapRoute,
                       ),
                       const SizedBox(width: 8),
                     ],
-                    _LoadRouteButton(
+                    LoadRouteButton(
                       onTap: () async {
                         final loadedRoute = await RouteLoaderModal.show(context, telemetry.activityType);
                         if (loadedRoute != null && mounted) {
                           setState(() {
+                            _calculationRequestId++;
                             _plannedPoints.clear();
                             _customRoute = loadedRoute;
+                            _isCalculating = false;
+                            _errorMessage = null;
                             _hasDismissedLoadedRoute = false;
                           });
                           if (loadedRoute.coordinates.isNotEmpty) {
@@ -515,7 +560,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
             top: 56,
             left: 12,
             right: 12,
-            child: _buildGuidanceBanner(primaryTheme, userGps, hasLoadedRoute),
+            child: _buildGuidanceBanner(primaryTheme, userGps, canResetPlanner),
           ),
 
           // ==========================================
@@ -536,6 +581,8 @@ class _PlannerScreenState extends State<PlannerScreen> {
                     if (loc != null) {
                       _mapController.move(loc, 15.0);
                     } else {
+                      telemetry.initGpsTracking(force: true);
+                      ScaffoldMessenger.of(context).hideCurrentSnackBar();
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
                           content: Text('Acquiring GPS location...'),
@@ -546,7 +593,8 @@ class _PlannerScreenState extends State<PlannerScreen> {
                     }
                   },
                 ),
-                if (hasLoadedRoute) ...[
+                const SizedBox(height: 6),
+                if (canResetPlanner) ...[
                   _MapQuickActionBtn(
                     icon: Icons.restart_alt,
                     tooltip: 'Reset map route',
@@ -563,11 +611,13 @@ class _PlannerScreenState extends State<PlannerScreen> {
                   ),
                   const SizedBox(height: 6),
                 ],
-                if (coordinates.isNotEmpty) ...[
+                if (coordinates.isNotEmpty || _plannedPoints.isNotEmpty) ...[
                   _MapQuickActionBtn(
                     icon: Icons.center_focus_strong,
                     tooltip: 'Fit route bounds',
-                    onTap: () => _fitRouteBounds(coordinates),
+                    onTap: () => _fitRouteBounds(
+                      coordinates.isNotEmpty ? coordinates : _plannedPoints,
+                    ),
                   ),
                   const SizedBox(height: 6),
                 ],
@@ -575,9 +625,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
                   icon: Icons.add,
                   tooltip: 'Zoom in',
                   onTap: () {
+                    final nextZoom = (_mapController.camera.zoom + 1).clamp(4.0, 18.0);
                     _mapController.move(
                       _mapController.camera.center,
-                      _mapController.camera.zoom + 1,
+                      nextZoom,
                     );
                   },
                 ),
@@ -586,9 +637,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
                   icon: Icons.remove,
                   tooltip: 'Zoom out',
                   onTap: () {
+                    final nextZoom = (_mapController.camera.zoom - 1).clamp(4.0, 18.0);
                     _mapController.move(
                       _mapController.camera.center,
-                      _mapController.camera.zoom - 1,
+                      nextZoom,
                     );
                   },
                 ),
@@ -652,92 +704,15 @@ class _PlannerScreenState extends State<PlannerScreen> {
           ),
 
           // ==========================================
-          // 6. Floating Bottom Action Dock: [START IN COCKPIT] & [SAVE ROUTE] or Empty Planning Prompt
+          // 6. Floating Bottom Action Dock: [START IN COCKPIT] & [SAVE ROUTE]
           // ==========================================
-          Positioned(
-            left: 12,
-            right: 12,
-            bottom: 12,
-            child: displayRoute == null || !hasLoadedRoute
-                ? Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                    decoration: BoxDecoration(
-                      color: AppColors.surfaceContainerLowest.withOpacity(0.94),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: AppColors.outlineVariant.withOpacity(0.4)),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withOpacity(0.45),
-                          blurRadius: 16,
-                          offset: const Offset(0, 4),
-                        ),
-                      ],
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.touch_app, size: 20, color: primaryTheme),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                'MAP READY FOR ROUTE PLANNING',
-                                style: AppTypography.labelCaps.copyWith(
-                                  color: AppColors.onSurface,
-                                  fontWeight: FontWeight.w900,
-                                  fontSize: 11,
-                                  letterSpacing: 0.8,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                'Tap map to set Start (A) & Destination (B)',
-                                style: AppTypography.bodySm.copyWith(
-                                  color: AppColors.onSurfaceVariant,
-                                  fontSize: 11,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            backgroundColor: AppColors.surfaceContainerHigh,
-                            foregroundColor: primaryTheme,
-                            side: BorderSide(color: primaryTheme.withOpacity(0.6)),
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                          onPressed: () async {
-                            final loadedRoute = await RouteLoaderModal.show(context, telemetry.activityType);
-                            if (loadedRoute != null && mounted) {
-                              setState(() {
-                                _plannedPoints.clear();
-                                _customRoute = loadedRoute;
-                                _hasDismissedLoadedRoute = false;
-                              });
-                              if (loadedRoute.coordinates.isNotEmpty) {
-                                _fitRouteBounds(loadedRoute.coordinates);
-                              }
-                            }
-                          },
-                          icon: const Icon(Icons.file_upload_outlined, size: 15),
-                          label: Text(
-                            'LOAD GPX',
-                            style: AppTypography.microCaps.copyWith(
-                              fontWeight: FontWeight.w900,
-                              color: primaryTheme,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  )
-                : Container(
-                    padding: const EdgeInsets.all(12),
+          if (displayRoute != null && hasLoadedRoute)
+            Positioned(
+              left: 12,
+              right: 12,
+              bottom: 12,
+              child: Container(
+                padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
                       color: AppColors.surfaceContainerLowest.withOpacity(0.94),
                       borderRadius: BorderRadius.circular(16),
@@ -868,7 +843,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
                       ],
                     ),
                   ),
-          ),
+            ),
         ],
       ),
     );
@@ -888,6 +863,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
       builder: (ctx) {
         return StatefulBuilder(
           builder: (context, setModalState) {
+            final currentRoute = _customRoute ?? route;
             return Container(
               height: MediaQuery.of(context).size.height * 0.75,
               decoration: const BoxDecoration(
@@ -927,15 +903,26 @@ class _PlannerScreenState extends State<PlannerScreen> {
                     ],
                   ),
                   const SizedBox(height: 10),
-                  _buildStopsManagerCard(route, isCycling, primaryTheme),
+                  _buildStopsManagerCard(
+                    currentRoute,
+                    isCycling,
+                    primaryTheme,
+                    onStopsChanged: () {
+                      if (_plannedPoints.length < 2 && _customRoute == null) {
+                        Navigator.of(ctx).pop();
+                      } else {
+                        setModalState(() {});
+                      }
+                    },
+                  ),
                   const SizedBox(height: 14),
-                  _MainRouteOverviewCard(route: route, isCycling: isCycling),
+                  _MainRouteOverviewCard(route: currentRoute, isCycling: isCycling),
                   const SizedBox(height: 14),
-                  _SurfaceBreakdownCard(route: route, isCycling: isCycling),
+                  _SurfaceBreakdownCard(route: currentRoute, isCycling: isCycling),
                   const SizedBox(height: 14),
                   _TacticalAdvisoryCard(isCycling: isCycling),
                   const SizedBox(height: 14),
-                  _WaypointsSection(waypoints: route.waypoints),
+                  _WaypointsSection(waypoints: currentRoute.waypoints),
                   const SizedBox(height: 20),
                 ],
               ),
@@ -1056,7 +1043,9 @@ class _PlannerScreenState extends State<PlannerScreen> {
             GestureDetector(
               onTap: () {
                 setState(() {
-                  _hasDismissedLoadedRoute = false;
+                  _hasDismissedLoadedRoute = true;
+                  _customRoute = null;
+                  _errorMessage = null;
                   _plannedPoints.add(userGps);
                 });
               },
@@ -1263,7 +1252,12 @@ class _PlannerScreenState extends State<PlannerScreen> {
   }
 
   /// Interactive stops and waypoints manager in the bottom 40% panel
-  Widget _buildStopsManagerCard(RouteModel displayRoute, bool isCycling, Color primaryTheme) {
+  Widget _buildStopsManagerCard(
+    RouteModel displayRoute,
+    bool isCycling,
+    Color primaryTheme, {
+    VoidCallback? onStopsChanged,
+  }) {
     if (_plannedPoints.isEmpty) {
       return Container(
         padding: const EdgeInsets.all(14),
@@ -1329,7 +1323,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
               ),
               if (_plannedPoints.length >= 2)
                 InkWell(
-                  onTap: _reverseRoute,
+                  onTap: () {
+                    _reverseRoute();
+                    onStopsChanged?.call();
+                  },
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -1413,7 +1410,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
                     icon: const Icon(Icons.close, size: 16, color: AppColors.error),
                     tooltip: 'Remove point',
                     visualDensity: VisualDensity.compact,
-                    onPressed: () => _removePoint(idx),
+                    onPressed: () {
+                      _removePoint(idx);
+                      onStopsChanged?.call();
+                    },
                   ),
                 ],
               ),
@@ -1463,11 +1463,12 @@ class _MapQuickActionBtn extends StatelessWidget {
 }
 
 /// Tactical Segmented Switch for Activity Selection (Cycling vs Hiking)
-class _ActivityToggle extends StatelessWidget {
+class ActivityToggle extends StatelessWidget {
   final ActivityType currentActivity;
   final ValueChanged<ActivityType> onChanged;
 
-  const _ActivityToggle({
+  const ActivityToggle({
+    super.key,
     required this.currentActivity,
     required this.onChanged,
   });
@@ -1618,10 +1619,10 @@ class _ResetRouteButton extends StatelessWidget {
 }
 
 /// Tactical Load Route Button with format badges
-class _LoadRouteButton extends StatelessWidget {
+class LoadRouteButton extends StatelessWidget {
   final VoidCallback onTap;
 
-  const _LoadRouteButton({required this.onTap});
+  const LoadRouteButton({super.key, required this.onTap});
 
   @override
   Widget build(BuildContext context) {

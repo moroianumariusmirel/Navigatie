@@ -21,13 +21,12 @@ class DeviceStorageService {
     try {
       final appDocDir = await getApplicationDocumentsDirectory();
       final mapsDir = Directory('${appDocDir.path}/offline_maps');
-      if (!mapsDir.existsSync()) return 0;
+      if (!await mapsDir.exists()) return 0;
 
       int total = 0;
-      final files = mapsDir.listSync().whereType<File>();
-      for (final f in files) {
-        if (f.path.endsWith('.pmtiles')) {
-          total += f.lengthSync();
+      await for (final entity in mapsDir.list()) {
+        if (entity is File && entity.path.endsWith('.pmtiles')) {
+          total += await entity.length();
         }
       }
       return total;

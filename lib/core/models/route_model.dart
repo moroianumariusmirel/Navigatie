@@ -20,6 +20,9 @@ class RouteModel {
   final List<ManeuverInstruction> maneuvers;
   final List<WaypointModel> waypoints;
   final List<LatLng> coordinates;
+  final bool isGpx;
+
+  bool get isGpxRoute => isGpx || id.startsWith('gpx_') || id.startsWith('osm_gpx_');
 
   const RouteModel({
     required this.id,
@@ -37,6 +40,7 @@ class RouteModel {
     required this.maneuvers,
     this.waypoints = const [],
     this.coordinates = const [],
+    this.isGpx = false,
   });
 
   RouteModel copyWith({
@@ -55,6 +59,7 @@ class RouteModel {
     List<ManeuverInstruction>? maneuvers,
     List<WaypointModel>? waypoints,
     List<LatLng>? coordinates,
+    bool? isGpx,
   }) {
     return RouteModel(
       id: id ?? this.id,
@@ -72,6 +77,7 @@ class RouteModel {
       maneuvers: maneuvers ?? this.maneuvers,
       waypoints: waypoints ?? this.waypoints,
       coordinates: coordinates ?? this.coordinates,
+      isGpx: isGpx ?? this.isGpx,
     );
   }
 

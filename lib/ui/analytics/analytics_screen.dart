@@ -1,7 +1,9 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_typography.dart';
+import '../../core/models/route_model.dart';
 import '../../core/telemetry/telemetry_service.dart';
 
 class AnalyticsScreen extends StatelessWidget {
@@ -12,6 +14,14 @@ class AnalyticsScreen extends StatelessWidget {
     final telemetryService = context.watch<TelemetryService>();
     final telemetry = telemetryService.currentData;
     final activeRoute = telemetryService.activeRoute;
+    final displayRoute = activeRoute ?? RouteModel.sampleSchauinsland();
+    final surfaceBreakdown = displayRoute.surfaceBreakdown.isNotEmpty
+        ? displayRoute.surfaceBreakdown
+        : const {
+            'Compact Gravel': 0.65,
+            'Alpine Singletrack': 0.25,
+            'Asphalt Transition': 0.10,
+          };
     final lastSummary = telemetryService.lastSessionSummary;
     final slopeDist = telemetryService.slopeDistribution;
     final isNavigating = telemetryService.isNavigating;
@@ -216,17 +226,21 @@ class AnalyticsScreen extends StatelessWidget {
                   'SLOPE GRADIENT DISTRIBUTION',
                   style: AppTypography.labelCaps.copyWith(color: AppColors.onSurfaceVariant),
                 ),
-                if (activeRoute != null)
-                  Flexible(
-                    child: Text(
-                      '${activeRoute.name} (${activeRoute.totalDistanceKm} km)',
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTypography.microCaps.copyWith(
-                        color: AppColors.secondaryFixedDim,
-                        fontWeight: FontWeight.w800,
+                Builder(
+                  builder: (context) {
+                    final displayRoute = activeRoute ?? RouteModel.sampleSchauinsland();
+                    return Flexible(
+                      child: Text(
+                        '${displayRoute.name} (${displayRoute.totalDistanceKm} km)',
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTypography.microCaps.copyWith(
+                          color: AppColors.secondaryFixedDim,
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
-                    ),
-                  ),
+                    );
+                  },
+                ),
               ],
             ),
             const SizedBox(height: 10),
@@ -266,6 +280,56 @@ class AnalyticsScreen extends StatelessWidget {
                     distanceKm: slopeDist.extremeWallKm,
                     color: AppColors.slopeExtreme,
                   ),
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 20),
+
+            // Route Surface Breakdown Section Header
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'SURFACE & TERRAIN BREAKDOWN',
+                  style: AppTypography.labelCaps.copyWith(color: AppColors.onSurfaceVariant),
+                ),
+                Flexible(
+                  child: Text(
+                    '${displayRoute.totalDistanceKm} km TOTAL',
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTypography.microCaps.copyWith(
+                      color: AppColors.secondaryFixedDim,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: AppColors.outlineVariant.withOpacity(0.3),
+                  width: 1,
+                ),
+              ),
+              child: Column(
+                children: [
+                  _SurfaceSegmentedBar(breakdown: surfaceBreakdown),
+                  const SizedBox(height: 12),
+                  ...surfaceBreakdown.entries.map((entry) {
+                    final distKm = double.parse((displayRoute.totalDistanceKm * entry.value).toStringAsFixed(1));
+                    return _ZoneBar(
+                      label: entry.key,
+                      percentage: entry.value,
+                      distanceKm: distKm,
+                      color: _getSurfaceColor(entry.key),
+                    );
+                  }),
                 ],
               ),
             ),
@@ -388,4 +452,54 @@ class _ZoneBar extends StatelessWidget {
       ),
     );
   }
+}
+
+class _SurfaceSegmentedBar extends StatelessWidget {
+  final Map<String, double> breakdown;
+
+  const _SurfaceSegmentedBar({required this.breakdown});
+
+  @override
+  Widget build(BuildContext context) {
+    if (breakdown.isEmpty) {
+      return Container(
+        height: 8,
+        decoration: BoxDecoration(
+          color: AppColors.surfaceContainerLowest,
+          borderRadius: BorderRadius.circular(4),
+        ),
+      );
+    }
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(4),
+      child: SizedBox(
+        height: 8,
+        child: Row(
+          children: breakdown.entries.map((entry) {
+            final flex = math.max(1, (entry.value * 1000).round());
+            final color = _getSurfaceColor(entry.key);
+            return Expanded(
+              flex: flex,
+              child: Container(color: color),
+            );
+          }).toList(),
+        ),
+      ),
+    );
+  }
+}
+
+Color _getSurfaceColor(String surfaceName) {
+  final lower = surfaceName.toLowerCase();
+  if (lower.contains('gravel') || lower.contains('dirt')) {
+    return AppColors.tertiaryFixedDim; // Warm Amber / Tan
+  }
+  if (lower.contains('asphalt') || lower.contains('paved') || lower.contains('road')) {
+    return const Color(0xFF8E9192); // Slate / Asphalt
+  }
+  if (lower.contains('singletrack') || lower.contains('track') || lower.contains('trail') || lower.contains('path') || lower.contains('foot')) {
+    return AppColors.secondaryContainer; // Neon Cyan
+  }
+  return AppColors.primaryContainer; // Electric Lime
 }

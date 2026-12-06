@@ -277,8 +277,10 @@ void main() {
 
     testWidgets('Tapping on map sets Start (A) and Arrival (B), manages stops, saves route, and starts in Cockpit', (WidgetTester tester) async {
       OsmRoutingService.simulatedOfflineMode = true;
+      OsmRoutingService.enableStraightLineFallback = true;
       addTearDown(() {
         OsmRoutingService.simulatedOfflineMode = false;
+        OsmRoutingService.enableStraightLineFallback = false;
       });
       final telemetryService = TelemetryService(autoStartSimulation: false);
       telemetryService.setSelectedTabIndex(1); // Start on Planner tab
@@ -357,8 +359,10 @@ void main() {
 
     testWidgets('RESET button removes currently loaded route from Planner map without affecting Cockpit activeRoute or saved offline routes', (WidgetTester tester) async {
       OsmRoutingService.simulatedOfflineMode = true;
+      OsmRoutingService.enableStraightLineFallback = true;
       addTearDown(() {
         OsmRoutingService.simulatedOfflineMode = false;
+        OsmRoutingService.enableStraightLineFallback = false;
       });
       final sampleRoute = RouteModel.sampleSchauinsland();
       final telemetryService = TelemetryService(
@@ -393,8 +397,8 @@ void main() {
 
       // Verify route was removed from Planner map viewport
       expect(find.byType(PolylineLayer), findsNothing);
-      expect(find.text('MAP READY FOR ROUTE PLANNING'), findsOneWidget);
-      expect(find.text('Tap map to set Start (A) & Destination (B)'), findsOneWidget);
+      expect(find.text('MAP READY FOR ROUTE PLANNING'), findsNothing);
+      expect(find.text('Tap map to set Start (A) & Destination (B)'), findsNothing);
       expect(find.text('START IN COCKPIT'), findsNothing);
 
       // CRITICAL: Verify Cockpit activeRoute is 100% UNTOUCHED
@@ -425,6 +429,9 @@ void main() {
 
   group('OsmRoutingService Tests', () {
     test('calculateRoute generates valid route and elevation profile offline or online', () async {
+      OsmRoutingService.enableStraightLineFallback = true;
+      addTearDown(() => OsmRoutingService.enableStraightLineFallback = false);
+
       final points = [
         const LatLng(47.912, 7.898),
         const LatLng(47.915, 7.905),

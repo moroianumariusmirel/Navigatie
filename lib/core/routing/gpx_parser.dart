@@ -73,9 +73,13 @@ class GpxParser {
         distance: '-- km',
         description: desc,
       ));
+
+      if (pointsElements.isEmpty) {
+        rawTrackpoints.add(_RawPoint(LatLng(lat, lon), double.tryParse(ele) ?? 0.0));
+      }
     }
 
-    // Fallback if no trackpoints found in GPX
+    // Fallback if no trackpoints or waypoints found in GPX
     if (rawTrackpoints.isEmpty) {
       return defaultActivity == ActivityType.cycling
           ? RouteModel.sampleSchauinsland().copyWith(name: routeName)
@@ -122,7 +126,10 @@ class GpxParser {
 
       if (i % sampleInterval == 0 || i == rawTrackpoints.length - 1) {
         final double distKm = cumulativeDistanceM / 1000.0;
-        final double grade = segDistM > 0 ? (deltaEle / segDistM) * 100.0 : 0.0;
+        final prevProfile = elevationProfile.last;
+        final intervalDistM = (distKm - prevProfile.distanceKm) * 1000.0;
+        final intervalEleDelta = curr.elevation - prevProfile.elevationM;
+        final double grade = intervalDistM > 0 ? (intervalEleDelta / intervalDistM) * 100.0 : 0.0;
         elevationProfile.add(ElevationPoint(
           distanceKm: double.parse(distKm.toStringAsFixed(1)),
           elevationM: curr.elevation,
@@ -208,6 +215,7 @@ class GpxParser {
       ),
       waypoints: finalWaypoints,
       coordinates: coordinates,
+      isGpx: true,
     );
   }
 
@@ -252,7 +260,7 @@ class GpxParser {
     // Convert raw points into GPX-like format
     final buffer = StringBuffer();
     buffer.writeln('<?xml version="1.0" encoding="UTF-8"?>');
-    buffer.writeln('<gpx version="1.1"><metadata><name>$routeName</name></metadata><trk><trkseg>');
+    buffer.writeln('<gpx version="1.1"><metadata><name>${escapeXml(routeName)}</name></metadata><trk><trkseg>');
     for (final p in rawPoints) {
       buffer.writeln('<trkpt lat="${p.latLng.latitude}" lon="${p.latLng.longitude}"><ele>${p.elevation}</ele></trkpt>');
     }
@@ -269,7 +277,7 @@ class GpxParser {
     
     // Metadata
     buffer.writeln('  <metadata>');
-    buffer.writeln('    <name>${_escapeXml(route.name)}</name>');
+    buffer.writeln('    <name>${escapeXml(route.name)}</name>');
     buffer.writeln('    <desc>Distance: ${route.totalDistanceKm.toStringAsFixed(1)}km, Ascent: ${route.totalAscentM.toInt()}m</desc>');
     buffer.writeln('    <time>${DateTime.now().toUtc().toIso8601String()}</time>');
     buffer.writeln('  </metadata>');
@@ -278,14 +286,14 @@ class GpxParser {
     if (route.coordinates.isNotEmpty) {
       final start = route.coordinates.first;
       buffer.writeln('  <wpt lat="${start.latitude}" lon="${start.longitude}">');
-      buffer.writeln('    <name>Start: ${_escapeXml(route.name)}</name>');
+      buffer.writeln('    <name>Start: ${escapeXml(route.name)}</name>');
       buffer.writeln('    <type>start</type>');
       buffer.writeln('  </wpt>');
 
       if (route.coordinates.length > 1) {
         final end = route.coordinates.last;
         buffer.writeln('  <wpt lat="${end.latitude}" lon="${end.longitude}">');
-        buffer.writeln('    <name>Arrival: ${_escapeXml(route.name)}</name>');
+        buffer.writeln('    <name>Arrival: ${escapeXml(route.name)}</name>');
         buffer.writeln('    <type>end</type>');
         buffer.writeln('  </wpt>');
       }
@@ -293,7 +301,7 @@ class GpxParser {
 
     // Track
     buffer.writeln('  <trk>');
-    buffer.writeln('    <name>${_escapeXml(route.name)}</name>');
+    buffer.writeln('    <name>${escapeXml(route.name)}</name>');
     buffer.writeln('    <type>${route.activityType.name}</type>');
     buffer.writeln('    <trkseg>');
 
@@ -317,7 +325,7 @@ class GpxParser {
     return buffer.toString();
   }
 
-  static String _escapeXml(String text) {
+  static String escapeXml(String text) {
     return text
         .replaceAll('&', '&amp;')
         .replaceAll('<', '&lt;')

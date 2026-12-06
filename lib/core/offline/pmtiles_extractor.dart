@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:pmtiles/pmtiles.dart';
+// ignore: implementation_imports
 import 'package:pmtiles/src/directory.dart';
 import 'offline_tile_manager.dart';
 
@@ -202,14 +203,15 @@ class InAppPmtilesExtractor {
   static Uint8List serializeDirectory(List<DirEntry> entries) =>
       serializeEntries(entries);
 
-  /// Returns (rootBytes, leafBytes).
-  /// If single root directory + header fits within 16,384 bytes, returns (rootBytes, empty leafBytes).
+  /// Returns (rootBytes, leafBytes, rootEntries).
+  /// If single root directory + header fits within 16,384 bytes, returns (rootBytes, empty leafBytes, tiles).
   /// Otherwise partitions entries into leaf directory chunks of leafSize, builds leaf directory table
   /// and root directory pointing to the leaves with runLength = 0.
-  static (Uint8List, Uint8List) buildDirectories(List<DirEntry> tiles) {
+  static (Uint8List rootDir, Uint8List leafDir, List<DirEntry> rootEntries)
+      buildDirectories(List<DirEntry> tiles) {
     final single = serializeEntries(tiles);
     if (127 + single.length <= 16384) {
-      return (single, Uint8List(0));
+      return (single, Uint8List(0), tiles);
     }
 
     int leafSize = 4096;
@@ -231,10 +233,17 @@ class InAppPmtilesExtractor {
 
       final root = serializeEntries(rootEntries);
       if (127 + root.length <= 16384 || leafSize >= tiles.length) {
-        return (root, leafBuilder.toBytes());
+        return (root, leafBuilder.toBytes(), rootEntries);
       }
       leafSize *= 2;
     }
+  }
+
+  static void _setUint64LE(ByteData bd, int offset, int value) {
+    final low = value.remainder(0x100000000).toUnsigned(32);
+    final high = (value ~/ 0x100000000).toUnsigned(32);
+    bd.setUint32(offset, low, Endian.little);
+    bd.setUint32(offset + 4, high, Endian.little);
   }
 
   /// Builds a 127-byte PMTiles V3 header.
@@ -244,6 +253,7 @@ class InAppPmtilesExtractor {
     int leafDirLength = 0,
     required int tileDataLength,
     required int tileCount,
+    List<DirEntry> rootEntries = const [],
     int? uniqueContentsCount,
     required int minZoom,
     required int maxZoom,
@@ -263,21 +273,21 @@ class InAppPmtilesExtractor {
       bytes[i] = magic[i];
     }
     bd.setUint8(0x07, 3); // PMTiles v3
-    bd.setUint32(0x08, 127, Endian.little); // root directory offset
-    bd.setUint32(0x10, rootDirLength, Endian.little);
+    _setUint64LE(bd, 0x08, 127); // root directory offset
+    _setUint64LE(bd, 0x10, rootDirLength);
     final metaOffset = 127 + rootDirLength;
-    bd.setUint32(0x18, metaOffset, Endian.little);
-    bd.setUint32(0x20, metadataLength, Endian.little);
+    _setUint64LE(bd, 0x18, metaOffset);
+    _setUint64LE(bd, 0x20, metadataLength);
     final leafOffset = metaOffset + metadataLength;
-    bd.setUint32(0x28, leafOffset, Endian.little); // leaf directories offset
-    bd.setUint32(0x30, leafDirLength, Endian.little); // leaf directories length
+    _setUint64LE(bd, 0x28, leafOffset); // leaf directories offset
+    _setUint64LE(bd, 0x30, leafDirLength); // leaf directories length
     final tileDataOffset = leafOffset + leafDirLength;
-    bd.setUint32(0x38, tileDataOffset, Endian.little);
-    bd.setUint32(0x40, tileDataLength & 0xFFFFFFFF, Endian.little);
-    bd.setUint32(0x44, (tileDataLength >> 32) & 0xFFFFFFFF, Endian.little);
-    bd.setUint32(0x48, tileCount & 0xFFFFFFFF, Endian.little);
-    bd.setUint32(0x50, tileCount & 0xFFFFFFFF, Endian.little);
-    bd.setUint32(0x58, (uniqueContentsCount ?? tileCount) & 0xFFFFFFFF, Endian.little);
+    _setUint64LE(bd, 0x38, tileDataOffset);
+    _setUint64LE(bd, 0x40, tileDataLength);
+    _setUint64LE(bd, 0x48, tileCount);
+    final entryCount = rootEntries.isNotEmpty ? rootEntries.length : tileCount;
+    _setUint64LE(bd, 0x50, entryCount);
+    _setUint64LE(bd, 0x58, uniqueContentsCount ?? tileCount);
     bd.setUint8(0x60, 1); // clustered
     bd.setUint8(0x61, 2); // gzip internal compression
     bd.setUint8(0x62, 2); // gzip tile compression
@@ -393,7 +403,8 @@ class InAppPmtilesExtractor {
       });
       extractedEntries.sort((a, b) => a.tileId.compareTo(b.tileId));
 
-      final (rootDirBytes, leafDirBytes) = buildDirectories(extractedEntries);
+      final (rootDirBytes, leafDirBytes, rootEntries) =
+          buildDirectories(extractedEntries);
 
       // Metadata JSON
       final metadataMap = {
@@ -415,6 +426,7 @@ class InAppPmtilesExtractor {
         leafDirLength: leafDirBytes.length,
         tileDataLength: totalTileDataLength,
         tileCount: extractedEntries.length,
+        rootEntries: rootEntries,
         uniqueContentsCount: sortedContents.length,
         minZoom: minZoom,
         maxZoom: maxZoom,

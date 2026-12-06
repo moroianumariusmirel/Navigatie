@@ -8,10 +8,12 @@ import 'package:file_picker/file_picker.dart';
 import 'package:latlong2/latlong.dart';
 import '../maps/osm_tile_providers.dart';
 import '../storage/app_preferences_service.dart';
+import 'contour_pmtiles_builder.dart';
 import 'offline_tile_manager.dart';
 import 'offline_manifest_service.dart';
 import 'pmtiles_extractor.dart';
 import 'download_foreground_bridge.dart';
+import 'package:pmtiles/pmtiles.dart';
 import '../routing/graph/road_graph_builder.dart';
 import '../routing/routing_engine.dart';
 
@@ -33,6 +35,8 @@ class OfflineDownloadService extends ChangeNotifier {
 
   final Map<String, bool> _cancelTokens = {};
   final Map<String, http.Client> _activeClients = {};
+  final Set<String> _buildsInProgress = {};
+  final Set<String> _contourBuildsInProgress = {};
   bool _isInitialized = false;
   bool get isInitialized => _isInitialized;
 
@@ -55,7 +59,7 @@ class OfflineDownloadService extends ChangeNotifier {
         for (final item in downloadedRegistry) {
           if (item is Map && item['id'] is String) {
             final path = (item['localPmtilesPath'] ?? item['path']) as String?;
-            if (path != null) {
+            if (path != null && !path.endsWith('.contours.pmtiles')) {
               final file = File(path);
               if (file.existsSync() && isValidPmtilesFile(file)) {
                 registeredPaths[item['id'] as String] = path;
@@ -67,10 +71,23 @@ class OfflineDownloadService extends ChangeNotifier {
 
       // Check on-disk pmtiles and .part files that match region IDs or aliases
       final Map<String, int> partialFiles = {};
-      if (baseDir.existsSync()) {
-        final onDiskFiles = baseDir.listSync().whereType<File>();
+      final candidateDirs = <Directory>[baseDir];
+      try {
+        final cur = Directory.current;
+        if (cur.existsSync() && cur.path != baseDir.path) {
+          candidateDirs.add(cur);
+        }
+      } catch (_) {}
+
+      for (final searchDir in candidateDirs) {
+        if (!searchDir.existsSync()) continue;
+        final onDiskFiles = searchDir.listSync().whereType<File>();
         for (final file in onDiskFiles) {
           final filename = file.uri.pathSegments.last;
+          if (filename.endsWith('.contours.pmtiles') ||
+              filename.endsWith('.contours.pmtiles.part')) {
+            continue;
+          }
           if (filename.endsWith('.pmtiles.part')) {
             final rawId = filename.substring(0, filename.length - 13);
             partialFiles[rawId] = file.lengthSync();
@@ -95,6 +112,8 @@ class OfflineDownloadService extends ChangeNotifier {
         }
       }
 
+      final regionsNeedingContours = <OfflineMapRegion>[];
+
       // Sync state with catalog
       _countries = _countries.map((country) {
         final updatedRegions = country.regions.map((region) {
@@ -108,17 +127,25 @@ class OfflineDownloadService extends ChangeNotifier {
             final actualSizeMb = double.parse((fileSize / (1024 * 1024)).toStringAsFixed(1));
             final rgraphPath = localPath.replaceAll('.pmtiles', '.rgraph');
             final hasRgraph = File(rgraphPath).existsSync();
+            final contoursPath = ContourPmtilesBuilder.companionPathFor(localPath);
+            final hasContours = isValidPmtilesFile(File(contoursPath));
 
-            return region.copyWith(
+            final readyRegion = region.copyWith(
               state: RegionDownloadState.ready,
               downloadProgress: 1.0,
               localPmtilesPath: localPath,
+              localContoursPmtilesPath: hasContours ? contoursPath : null,
+              isContoursReady: hasContours,
               localRoutingGraphPath: hasRgraph ? rgraphPath : null,
               isRoutingGraphReady: hasRgraph,
               downloadedBytes: fileSize,
               totalBytes: fileSize,
               sizeMb: actualSizeMb,
             );
+            if (!hasContours) {
+              regionsNeedingContours.add(readyRegion);
+            }
+            return readyRegion;
           }
 
           // Check if partial download exists on disk
@@ -151,9 +178,20 @@ class OfflineDownloadService extends ChangeNotifier {
         );
       }).toList();
 
-      // Pre-warm active PMTiles into memory
-      for (final path in registeredPaths.values) {
+      // Pre-warm active PMTiles and companion .contours.pmtiles into memory
+      for (final path in registeredPaths.values.toSet()) {
         OsmTileProviders.prewarm(path);
+        final contoursPath = ContourPmtilesBuilder.companionPathFor(path);
+        if (File(contoursPath).existsSync()) {
+          OsmTileProviders.prewarm(contoursPath);
+        }
+      }
+
+      // Generate companion .contours.pmtiles in background for any existing downloaded regions
+      for (final r in regionsNeedingContours) {
+        if (r.localPmtilesPath != null) {
+          unawaited(_buildContoursForRegion(r, File(r.localPmtilesPath!)));
+        }
       }
 
       _calculateTotalStorage();
@@ -249,6 +287,12 @@ class OfflineDownloadService extends ChangeNotifier {
           } else {
             total += region.sizeMb;
           }
+          final contoursPath = region.localContoursPmtilesPath ??
+              ContourPmtilesBuilder.companionPathFor(region.localPmtilesPath!);
+          final contoursFile = File(contoursPath);
+          if (contoursFile.existsSync()) {
+            total += contoursFile.lengthSync() / (1024 * 1024);
+          }
         }
       }
     }
@@ -304,6 +348,12 @@ class OfflineDownloadService extends ChangeNotifier {
     return null;
   }
 
+  static int _readUint64LE(ByteData bd, int offset) {
+    final low = bd.getUint32(offset, Endian.little);
+    final high = bd.getUint32(offset + 4, Endian.little);
+    return (high * 0x100000000) + low;
+  }
+
   /// Verifies if a file exists, has adequate size, and conforms strictly to PMTiles V3
   /// including the requirement that rootDirectoryOffset + rootDirectoryLength <= 16384.
   static bool isValidPmtilesFile(File file) {
@@ -322,13 +372,13 @@ class OfflineDownloadService extends ChangeNotifier {
       final version = bd.getUint8(7);
       if (version != 3) return false;
 
-      final rootDirOffset = bd.getUint32(8, Endian.little);
-      final rootDirLength = bd.getUint32(16, Endian.little);
-      if (rootDirLength == 0 || rootDirOffset + rootDirLength > 65536) {
+      final rootDirOffset = _readUint64LE(bd, 8);
+      final rootDirLength = _readUint64LE(bd, 16);
+      if (rootDirLength == 0 || rootDirOffset + rootDirLength > 16384) {
         return false;
       }
 
-      final tileDataOffset = bd.getUint32(56, Endian.little); // 0x38
+      final tileDataOffset = _readUint64LE(bd, 56); // 0x38
       final fileSize = file.lengthSync();
       if (tileDataOffset > fileSize) {
         return false;
@@ -415,23 +465,33 @@ class OfflineDownloadService extends ChangeNotifier {
       final actualSizeMb = double.parse((fileSize / (1024 * 1024)).toStringAsFixed(1));
 
       // Mark ready and persist
-      _updateRegionState(regionId, (r) => r.copyWith(
-            state: RegionDownloadState.ready,
-            downloadProgress: 1.0,
-            localPmtilesPath: targetFile.path,
-            downloadedBytes: fileSize,
-            totalBytes: fileSize,
-            sizeMb: actualSizeMb,
-            errorMessage: null,
-          ));
+      OfflineMapRegion? readyRegion;
+      _updateRegionState(regionId, (r) {
+        final updated = r.copyWith(
+          state: RegionDownloadState.ready,
+          downloadProgress: 1.0,
+          localPmtilesPath: targetFile.path,
+          downloadedBytes: fileSize,
+          totalBytes: fileSize,
+          sizeMb: actualSizeMb,
+          errorMessage: null,
+        );
+        readyRegion = updated;
+        return updated;
+      });
 
       await _persistDownloadedRegistry();
       _calculateTotalStorage();
       await OsmTileProviders.prewarm(targetFile.path);
       notifyListeners();
 
-      // Trigger asynchronous road graph generation for offline routing
-      unawaited(_buildRoutingGraphForRegion(regionId, targetFile));
+      // Trigger asynchronous companion .contours.pmtiles generation and pre-warming
+      unawaited(_buildContoursForRegion(readyRegion ?? targetRegion, targetFile));
+
+      // Trigger asynchronous road graph generation for offline routing only if routable
+      if (targetRegion.maxZoom >= kMinRoutingZoom) {
+        unawaited(_buildRoutingGraphForRegion(regionId, targetFile));
+      }
     } catch (e) {
       debugPrint('[OfflineDownloadService] Download error for $regionId: $e');
       final humanError = _formatErrorMessage(e);
@@ -699,13 +759,24 @@ class OfflineDownloadService extends ChangeNotifier {
       for (final region in country.regions) {
         if (region.id == regionId) {
           if (region.localPmtilesPath != null) {
-            final file = File(region.localPmtilesPath!);
+            final basePath = region.localPmtilesPath!;
+            OsmTileProviders.evict(basePath);
+            final file = File(basePath);
             if (file.existsSync()) {
               try {
                 file.deleteSync();
               } catch (e) {
                 debugPrint('[OfflineDownloadService] Error deleting file: $e');
               }
+            }
+            final companionPath = region.localContoursPmtilesPath ??
+                ContourPmtilesBuilder.companionPathFor(basePath);
+            OsmTileProviders.evict(companionPath);
+            final companionFile = File(companionPath);
+            if (companionFile.existsSync()) {
+              try {
+                companionFile.deleteSync();
+              } catch (_) {}
             }
           }
 
@@ -723,6 +794,8 @@ class OfflineDownloadService extends ChangeNotifier {
                 state: RegionDownloadState.notDownloaded,
                 downloadProgress: 0.0,
                 localPmtilesPath: null,
+                localContoursPmtilesPath: null,
+                isContoursReady: false,
                 localRoutingGraphPath: null,
                 isRoutingGraphReady: false,
                 downloadedBytes: 0,
@@ -738,29 +811,82 @@ class OfflineDownloadService extends ChangeNotifier {
     }
   }
 
+  /// Builds the companion `.contours.pmtiles` vector archive for a downloaded region
+  Future<void> _buildContoursForRegion(OfflineMapRegion region, File basePmtilesFile) async {
+    final regionId = region.id;
+    if (_contourBuildsInProgress.contains(regionId)) {
+      return;
+    }
+    _contourBuildsInProgress.add(regionId);
+    try {
+      final contoursPath = ContourPmtilesBuilder.companionPathFor(basePmtilesFile.path);
+      final contoursFile = File(contoursPath);
+
+      if (!isValidPmtilesFile(contoursFile)) {
+        debugPrint('[OfflineDownloadService] Building companion .contours.pmtiles for $regionId in isolate...');
+        await ContourPmtilesBuilder.buildAndSaveForRegion(
+          region: region,
+          destinationFile: contoursFile,
+        );
+        debugPrint('[OfflineDownloadService] Companion .contours.pmtiles ready for $regionId at $contoursPath');
+      }
+
+      if (isValidPmtilesFile(contoursFile)) {
+        _updateRegionState(regionId, (r) => r.copyWith(
+              localContoursPmtilesPath: contoursPath,
+              isContoursReady: true,
+            ));
+        _calculateTotalStorage();
+        await _persistDownloadedRegistry();
+        await OsmTileProviders.prewarm(contoursPath);
+        notifyListeners();
+      }
+    } catch (e) {
+      debugPrint('[OfflineDownloadService] Companion contours build error for $regionId: $e');
+    } finally {
+      _contourBuildsInProgress.remove(regionId);
+    }
+  }
+
   /// Builds the offline routing graph for a downloaded region in the background
   Future<void> _buildRoutingGraphForRegion(String regionId, File pmtilesFile) async {
+    if (_buildsInProgress.contains(regionId)) {
+      debugPrint('[OfflineDownloadService] Graph build already in progress for $regionId');
+      return;
+    }
+    _buildsInProgress.add(regionId);
     try {
+      final archive = await PmTilesArchive.fromFile(pmtilesFile);
+      if (archive.header.maxZoom < kMinRoutingZoom) {
+        debugPrint(
+            '[OfflineDownloadService] Region $regionId is overview-only (maxZoom: ${archive.header.maxZoom} < $kMinRoutingZoom). Skipping graph build.');
+        return;
+      }
+
       final rgraphPath = pmtilesFile.path.replaceAll('.pmtiles', '.rgraph');
       final rgraphFile = File(rgraphPath);
 
       if (!rgraphFile.existsSync() || rgraphFile.lengthSync() < 100) {
-        debugPrint('[OfflineDownloadService] Building road routing graph for $regionId...');
+        debugPrint('[OfflineDownloadService] Building road routing graph for $regionId in isolate...');
         await RoadGraphBuilder.buildAndSaveFromPmtiles(pmtilesFile, rgraphFile);
         debugPrint('[OfflineDownloadService] Road routing graph ready for $regionId at $rgraphPath');
       }
 
-      // Invalidate memory cache so router picks up newly built graph immediately
-      OnDeviceOfflineRouter.invalidateCache();
+      if (rgraphFile.existsSync() && rgraphFile.lengthSync() >= 100) {
+        // Invalidate memory cache so router picks up newly built graph immediately
+        OnDeviceOfflineRouter.invalidateCache();
 
-      _updateRegionState(regionId, (r) => r.copyWith(
-            localRoutingGraphPath: rgraphPath,
-            isRoutingGraphReady: true,
-          ));
-      await _persistDownloadedRegistry();
-      notifyListeners();
+        _updateRegionState(regionId, (r) => r.copyWith(
+              localRoutingGraphPath: rgraphPath,
+              isRoutingGraphReady: true,
+            ));
+        await _persistDownloadedRegistry();
+        notifyListeners();
+      }
     } catch (e) {
       debugPrint('[OfflineDownloadService] Road graph build error for $regionId: $e');
+    } finally {
+      _buildsInProgress.remove(regionId);
     }
   }
 
@@ -837,15 +963,55 @@ class OfflineDownloadService extends ChangeNotifier {
               totalBytes: fileSize,
             );
 
-      _updateRegionState(importedRegion.id, (_) => importedRegion);
+      if (matchedRegion != null) {
+        _updateRegionState(importedRegion.id, (_) => importedRegion);
+      } else {
+        _upsertCustomRegion(importedRegion);
+      }
       await _persistDownloadedRegistry();
       _calculateTotalStorage();
       await OsmTileProviders.prewarm(targetFile.path);
+      unawaited(_buildContoursForRegion(importedRegion, targetFile));
       notifyListeners();
       return importedRegion;
     } catch (e) {
       debugPrint('[OfflineDownloadService] Import error: $e');
       return null;
+    }
+  }
+
+  void _upsertCustomRegion(OfflineMapRegion customRegion) {
+    final customCountryIdx = _countries.indexWhere((c) => c.id == 'custom');
+    if (customCountryIdx >= 0) {
+      final existing = _countries[customCountryIdx];
+      final regionIdx = existing.regions.indexWhere((r) => r.id == customRegion.id);
+      final updatedRegions = List<OfflineMapRegion>.from(existing.regions);
+      if (regionIdx >= 0) {
+        updatedRegions[regionIdx] = customRegion;
+      } else {
+        updatedRegions.add(customRegion);
+      }
+      final totalMb = updatedRegions.fold<double>(0.0, (sum, r) => sum + r.sizeMb);
+      final updatedCountries = List<OfflineCountry>.from(_countries);
+      updatedCountries[customCountryIdx] = OfflineCountry(
+        id: existing.id,
+        name: existing.name,
+        flag: existing.flag,
+        totalSizeMb: double.parse(totalMb.toStringAsFixed(1)),
+        regions: updatedRegions,
+      );
+      _countries = updatedCountries;
+    } else {
+      _countries = [
+        OfflineCountry(
+          id: 'custom',
+          name: 'Imported',
+          flag: '📂',
+          totalSizeMb: customRegion.sizeMb,
+          regions: [customRegion],
+        ),
+        ..._countries,
+      ];
     }
   }
 

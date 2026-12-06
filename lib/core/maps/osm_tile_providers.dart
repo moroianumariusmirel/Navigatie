@@ -8,6 +8,7 @@ import 'package:vector_map_tiles/vector_map_tiles.dart';
 import 'package:vector_map_tiles_pmtiles/vector_map_tiles_pmtiles.dart';
 import 'trailpulse_vector_themes.dart';
 import '../models/activity_type.dart';
+import '../offline/contour_pmtiles_builder.dart';
 import '../offline/offline_download_service.dart';
 import '../offline/offline_tile_manager.dart';
 
@@ -36,6 +37,13 @@ class OsmTileProviders {
   static final Set<String> _loadingPaths = {};
   static final Set<String> _failedPaths = {};
 
+  /// Removes a cached PMTiles provider when a file is deleted or rebuilt
+  static void evict(String filePath) {
+    _pmtilesProviders.remove(filePath);
+    _loadingPaths.remove(filePath);
+    _failedPaths.remove(filePath);
+  }
+
   /// Pre-warms a local PMTiles file into memory and triggers changeNotifier
   static Future<void> prewarm(String filePath) async {
     if (_pmtilesProviders.containsKey(filePath) ||
@@ -46,7 +54,7 @@ class OsmTileProviders {
     _loadingPaths.add(filePath);
     try {
       final file = File(filePath);
-      if (!file.existsSync() || file.lengthSync() < 512) {
+      if (!await file.exists() || await file.length() < 512) {
         _loadingPaths.remove(filePath);
         return;
       }
@@ -64,7 +72,8 @@ class OsmTileProviders {
 
   /// Primary tile layer selected dynamically based on ActivityType and center coordinates.
   /// If [center] is within a downloaded offline region with a valid local PMTiles archive,
-  /// returns a high-performance [VectorTileLayer] styled for cycling/hiking.
+  /// returns a high-performance [VectorTileLayer] styled for cycling/hiking (with companion
+  /// `.contours.pmtiles` elevation contours when present).
   /// Otherwise, seamlessly falls back to online raster tiles.
   static Widget layerForActivity(
     ActivityType activity, {
@@ -94,6 +103,8 @@ class OsmTileProviders {
       if (point != null) {
         final region = downloadService.findRegionForCoordinates(point);
         if (region != null) return region;
+        // Do not force an offline region if current point is outside its geographic bounds
+        return null;
       }
       final downloaded = downloadService.downloadedRegions;
       if (downloaded.isNotEmpty) {
@@ -105,7 +116,8 @@ class OsmTileProviders {
     }
   }
 
-  /// Builds a [VectorTileLayer] from a local PMTiles archive if available for [center]
+  /// Builds a [VectorTileLayer] from a local PMTiles archive if available for [center],
+  /// including its companion `.contours.pmtiles` vector source if present on disk.
   static Widget? getOfflineVectorLayerIfAvailable(LatLng? center, ActivityType activity) {
     try {
       final region = getActiveOfflineRegion(center);
@@ -116,24 +128,37 @@ class OsmTileProviders {
         return null;
       }
 
-      var provider = _pmtilesProviders[filePath];
+      final provider = _pmtilesProviders[filePath];
       if (provider == null) {
         // Kick off prewarming asynchronously; changeNotifier will trigger UI rebuild when ready
         prewarm(filePath);
         return null;
       }
 
-      // High-Contrast Outdoor Navigation Vector Theme (CyclOSM / OSM styled)
-      final theme = TrailPulseVectorThemes.outdoorLight();
+      // Check for companion .contours.pmtiles file
+      final contoursPath = region.localContoursPmtilesPath ??
+          ContourPmtilesBuilder.companionPathFor(filePath);
+      PmTilesVectorTileProvider? contourProvider;
+      if (File(contoursPath).existsSync() && !_failedPaths.contains(contoursPath)) {
+        contourProvider = _pmtilesProviders[contoursPath];
+        if (contourProvider == null) {
+          prewarm(contoursPath);
+        }
+      }
+
+      // High-Contrast Outdoor Navigation Vector Theme (CyclOSM / OpenTopoMap styled)
+      final hasContours = contourProvider != null;
+      final theme = TrailPulseVectorThemes.outdoorLight(hasContours: hasContours);
 
       return VectorTileLayer(
-        key: ValueKey('pmtiles_${region.id}'),
+        key: ValueKey('pmtiles_${region.id}_contours_$hasContours'),
         tileProviders: TileProviders({
           'protomaps': provider,
+          if (hasContours) 'contours': contourProvider,
         }),
         theme: theme,
         layerMode: VectorTileLayerMode.vector,
-        maximumTileSubstitutionDifference: 8,
+        maximumTileSubstitutionDifference: 1,
       );
     } catch (e) {
       debugPrint('[OsmTileProviders] Offline vector layer error: $e');
@@ -143,7 +168,7 @@ class OsmTileProviders {
 
   /// Builds a high-speed online vector layer powered by OpenFreeMap (OpenMapTiles schema)
   static Widget openFreeMapVectorLayer({ActivityType activity = ActivityType.cycling}) {
-    final theme = TrailPulseVectorThemes.outdoorLight();
+    final theme = TrailPulseVectorThemes.outdoorLight(hasContours: false);
 
     return VectorTileLayer(
       key: const ValueKey('openfreemap_online_vector'),

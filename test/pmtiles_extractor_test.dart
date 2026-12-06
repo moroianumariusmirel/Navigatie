@@ -100,6 +100,10 @@ void main() {
         leafDirLength: 0,
         tileDataLength: 50000,
         tileCount: 25,
+        rootEntries: List.generate(
+          25,
+          (i) => DirEntry(tileId: i, offset: i * 100, length: 100),
+        ),
         minZoom: 0,
         maxZoom: 14,
         minLon: 25.4,
@@ -131,6 +135,9 @@ void main() {
       expect(header.minPosition.longitude, closeTo(25.4, 0.001));
       expect(header.maxPosition.latitude, closeTo(45.8, 0.001));
       expect(header.maxPosition.longitude, closeTo(25.8, 0.001));
+
+      final bd = ByteData.sublistView(headerBytes);
+      expect(bd.getUint32(0x50, Endian.little), equals(25));
     });
 
     test('buildDirectories generates leaf directories for large regions (>12,000 entries) and satisfies 16KB root limit', () async {
@@ -151,7 +158,7 @@ void main() {
       final single = InAppPmtilesExtractor.serializeEntries(entries);
       expect(single.length, greaterThan(16384), reason: 'Single directory must exceed 16KB');
 
-      final (rootDir, leafDir) = InAppPmtilesExtractor.buildDirectories(entries);
+      final (rootDir, leafDir, rootEntries) = InAppPmtilesExtractor.buildDirectories(entries);
 
       // Root directory MUST fit in first 16,384 bytes (including 127 byte header)
       expect(127 + rootDir.length, lessThanOrEqualTo(16384));
@@ -165,6 +172,7 @@ void main() {
         leafDirLength: leafDir.length,
         tileDataLength: currentOffset,
         tileCount: entries.length,
+        rootEntries: rootEntries,
         uniqueContentsCount: entries.length,
         minZoom: 0,
         maxZoom: 12,
@@ -176,6 +184,9 @@ void main() {
         centerLon: 25.0,
         centerLat: 45.0,
       );
+
+      final bd = ByteData.sublistView(headerBytes);
+      expect(bd.getUint32(0x50, Endian.little), equals(rootEntries.length));
 
       final builder = BytesBuilder(copy: false);
       builder.add(headerBytes);
